@@ -303,3 +303,35 @@ async def test_enviar_template_whatsapp(fresh):
     assert ok and fresh.sent[-1] == ("244933334444", "[modelo lembrete_reuniao/pt_PT] Rita | terça\nàs 10:00")
     from app.whatsapp import template_param
     assert template_param("linha1\nlinha2\t    x") == "linha1 · linha2 ·   x"
+
+
+# ---------------------------------------------------------------- openWA (só testes)
+def test_parse_openwa():
+    from app.whatsapp import parse_openwa_webhook
+    m = parse_openwa_webhook({"telefone": "244911000111", "texto": "Olá", "tipo": "chat",
+                              "wa_id": "w1", "nome": "Ana"})[0]
+    assert (m.telefone, m.texto, m.nome, m.tipo) == ("244911000111", "Olá", "Ana", "text")
+    audio = parse_openwa_webhook({"telefone": "244911000111", "texto": "", "tipo": "ptt", "wa_id": "w2"})[0]
+    assert "áudio" in audio.texto
+    assert parse_openwa_webhook({"telefone": "244911000111", "tipo": "revoked"}) == []
+    assert parse_openwa_webhook({"texto": "sem número"}) == []
+
+
+async def test_webhook_openwa_exige_provider_e_token(fresh, monkeypatch):
+    import httpx as _httpx
+    calls = []
+    agent.set_client(FakeClient(lambda m: calls.append(1) or text("Olá.")))
+    transport = _httpx.ASGITransport(app=main.app)
+    async with _httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        body = {"telefone": "244911000222", "texto": "Olá", "tipo": "chat", "wa_id": "ow1"}
+        # Com outro provider, o endpoint nem existe
+        assert (await c.post("/webhook/openwa", json=body, headers={"X-Bridge-Token": "x"})).status_code == 404
+        monkeypatch.setattr(settings, "whatsapp_provider", "openwa")
+        monkeypatch.setattr(settings, "openwa_bridge_token", "segredo")
+        assert (await c.post("/webhook/openwa", json=body)).status_code == 401
+        assert (await c.post("/webhook/openwa", json=body, headers={"X-Bridge-Token": "errado"})).status_code == 401
+        r = await c.post("/webhook/openwa", json=body, headers={"X-Bridge-Token": "segredo"})
+        assert r.status_code == 200
+    await asyncio.sleep(0.1)
+    await main.debouncer.drain()
+    assert calls == [1] and fresh.sent[-1] == ("244911000222", "Olá.")

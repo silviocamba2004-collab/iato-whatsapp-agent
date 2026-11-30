@@ -56,6 +56,9 @@ class Settings:
     wa_api_version: str = os.getenv("WHATSAPP_API_VERSION", "v21.0")
     # Número oficial de WhatsApp da IATO (formato internacional, só dígitos)
     wa_business_number: str = os.getenv("WHATSAPP_BUSINESS_NUMBER", "244927032359")
+    # openWA (SÓ TESTES, não oficial): ponte Node em openwa-bridge/
+    openwa_bridge_url: str = os.getenv("OPENWA_BRIDGE_URL", "http://127.0.0.1:8002").rstrip("/")
+    openwa_bridge_token: str = os.getenv("OPENWA_BRIDGE_TOKEN", "")
     wa_template_lang: str = os.getenv("WHATSAPP_TEMPLATE_LANG", "pt_PT")
     debounce_seconds: float = float(os.getenv("DEBOUNCE_SECONDS", "8") or 8)
 

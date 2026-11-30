@@ -36,3 +36,9 @@ __pycache__/
 Thumbs.db
 .idea/
 .vscode/
+
+# --- openWA (testes): dependências e sessão do WhatsApp Web (dá acesso à conta!) ---
+openwa-bridge/node_modules/
+openwa-bridge/sessao/
+openwa-bridge/*.data.json
+node_modules/

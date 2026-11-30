@@ -1,0 +1,17 @@
+{
+  "name": "iato-openwa-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ponte openWA → agente IATO. SÓ PARA TESTES: o openWA não é uma API oficial do WhatsApp.",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node --env-file-if-exists=../.env index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@open-wa/wa-automate": "5.15.0"
+  }
+}

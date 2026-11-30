@@ -4,6 +4,9 @@
 #
 #   docker compose up -d --build
 #   docker compose logs -f agent
+#
+# Perfil opcional "openwa-teste" (SÓ TESTES, não oficial): ponte openWA com QR code.
+#   COMPOSE_PROFILES=openwa-teste e WHATSAPP_PROVIDER=openwa no .env; QR em: docker compose logs -f openwa-bridge
 
 name: iato
 
@@ -16,6 +19,7 @@ services:
     environment:
       DATABASE_PATH: /app/data/iato_agent.db
       GOOGLE_SERVICE_ACCOUNT_FILE: /app/credentials/google-service-account.json
+      OPENWA_BRIDGE_URL: http://openwa-bridge:8002   # só usado com WHATSAPP_PROVIDER=openwa
     volumes:
       - ./data:/app/data
       - ./credentials:/app/credentials:ro
@@ -42,6 +46,23 @@ services:
       - caddy_config:/config
     logging: *logging
 
+  # ------------------------------------------------------------ openWA (SÓ TESTES, não oficial)
+  openwa-bridge:
+    profiles: [openwa-teste]
+    build: ./openwa-bridge
+    image: iato-openwa-bridge:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      OPENWA_BRIDGE_HOST: 0.0.0.0                              # só na rede interna do Docker
+      OPENWA_AGENT_WEBHOOK: http://agent:8000/webhook/openwa
+      OPENWA_SESSION_DIR: /bridge/sessao
+    volumes:
+      - openwa_sessao:/bridge/sessao   # sessão do WhatsApp Web (evita ler o QR a cada reinício)
+    shm_size: 1gb                      # o Chromium precisa de memória partilhada
+    logging: *logging
+
 volumes:
   caddy_data:
   caddy_config:
+  openwa_sessao:

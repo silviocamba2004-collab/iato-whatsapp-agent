@@ -280,6 +280,8 @@ Para confirmar o estado do número e a qualidade na Meta:
 curl -s https://$(grep ^DOMAIN= .env | cut -d= -f2)/health/whatsapp
 ```
 
+> **Testes com o openWA (QR code, não oficial):** para ligar um número **de testes** sem configurar a Meta, siga o README, secção «WhatsApp real por QR code, com openWA». Na VPS basta pôr `COMPOSE_PROFILES=openwa-teste` e `WHATSAPP_PROVIDER=openwa` no `.env`. Nunca o use com o número oficial: a ponte recusa-o.
+
 ## 11. Monitorização (UptimeRobot, gratuito)
 
 Em **https://uptimerobot.com**, crie dois monitores **HTTP(s)** com intervalo de 5 minutos:

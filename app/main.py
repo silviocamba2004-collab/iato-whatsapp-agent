@@ -15,7 +15,8 @@ from .config import settings
 from .db import get_db
 from .debounce import Debouncer
 from .whatsapp import (
-    IncomingMessage, WhatsAppError, get_whatsapp, parse_cloud_webhook, verify_cloud_signature, whatsapp_status,
+    IncomingMessage, WhatsAppError, get_whatsapp, parse_cloud_webhook, parse_openwa_webhook, verify_cloud_signature,
+    whatsapp_status,
 )
 
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -79,6 +80,9 @@ async def lifespan(app: FastAPI):
     get_db()
     log.info("IATO agente pronto · whatsapp=%s · agenda=%s · modelo=%s",
              settings.whatsapp_provider, settings.calendar_provider, settings.llm_model)
+    if settings.whatsapp_provider == "openwa":
+        log.warning("WHATSAPP_PROVIDER=openwa: modo de TESTES, não oficial. "
+                    "Use um número de testes; em produção use a Cloud API (cloud).")
     tarefa_lembretes = asyncio.create_task(reminders.run_forever())
     yield
     tarefa_lembretes.cancel()
@@ -131,6 +135,19 @@ async def cloud_webhook(request: Request, x_hub_signature_256: str | None = Head
     for m in parse_cloud_webhook(json.loads(body or b"{}")):
         await handle_incoming(m)
     return {"ok": True}  # responder rápido; a Meta repete webhooks lentos
+
+
+# ---------------------------------------------------------------- openWA (SÓ TESTES)
+@app.post("/webhook/openwa")
+async def openwa_webhook(request: Request, x_bridge_token: str | None = Header(None)):
+    """Mensagens vindas da ponte openWA (openwa-bridge/). Só aceite com WHATSAPP_PROVIDER=openwa."""
+    if settings.whatsapp_provider != "openwa":
+        raise HTTPException(404, "Não encontrado")
+    if not settings.openwa_bridge_token or x_bridge_token != settings.openwa_bridge_token:
+        raise HTTPException(401, "Token da ponte inválido")
+    for m in parse_openwa_webhook(await request.json()):
+        await handle_incoming(m)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- administração

@@ -1,4 +1,4 @@
-"""WhatsApp Cloud API oficial da Meta (e um cliente de consola para testes)."""
+"""WhatsApp Cloud API oficial da Meta, ponte openWA (só testes) e cliente de consola."""
 from __future__ import annotations
 
 import hashlib
@@ -192,6 +192,43 @@ def _log_statuses(statuses: list[dict[str, Any]]) -> None:
                             e.get("title") or e.get("message"))
 
 
+# ---------------------------------------------------------------- openWA (SÓ TESTES)
+# O openWA liga-se ao WhatsApp Web e não é oficial: o número pode ser bloqueado pela Meta.
+# A ponte (openwa-bridge/) recusa o número oficial da IATO.
+OPENWA_TIPOS = {"ptt": "voice", "vcard": "contacts", "multi_vcard": "contacts"}
+
+
+class OpenWABridgeClient(WhatsAppClient):
+    def __init__(self) -> None:
+        self.url = settings.openwa_bridge_url
+        self.headers = {"X-Bridge-Token": settings.openwa_bridge_token}
+
+    async def send_text(self, telefone: str, texto: str) -> None:
+        async with httpx.AsyncClient(timeout=30) as http:
+            r = await http.post(f"{self.url}/send", headers=self.headers,
+                                json={"telefone": telefone, "texto": texto})
+        if r.status_code >= 400:
+            raise WhatsAppError(r.status_code, None, r.text)
+
+    async def send_template(self, telefone: str, nome: str, lingua: str, params: list[str]) -> None:
+        # No WhatsApp Web não há modelos: envia o texto das variáveis (só para testes)
+        await self.send_text(telefone, " ".join(params))
+
+
+def parse_openwa_webhook(payload: dict[str, Any]) -> list[IncomingMessage]:
+    tel = _digits(str(payload.get("telefone", "")))
+    if not tel:
+        return []
+    tipo = str(payload.get("tipo") or "chat")
+    texto = str(payload.get("texto") or "").strip()
+    if tipo in ("revoked", "unknown", "event_response"):
+        return []
+    if not texto:
+        texto = _media_note(OPENWA_TIPOS.get(tipo, tipo))
+    return [IncomingMessage(tel, texto, str(payload.get("wa_id") or ""), payload.get("nome"),
+                            "text" if tipo == "chat" else tipo)]
+
+
 # ---------------------------------------------------------------- modelos (fora das 24 h)
 async def enviar_template_whatsapp(telefone: str, nome_template: str, variaveis: list[str],
                                    lingua: str | None = None) -> bool:
@@ -215,6 +252,11 @@ async def enviar_template_whatsapp(telefone: str, nome_template: str, variaveis:
 
 # ---------------------------------------------------------------- estado do número
 async def whatsapp_status() -> dict[str, Any]:
+    if settings.whatsapp_provider == "openwa":
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.get(f"{settings.openwa_bridge_url}/health")
+        info = r.json() if r.status_code == 200 else {"ligado": False, "estado": f"http {r.status_code}"}
+        return {"provider": "openwa (testes)", "ligado": bool(info.get("ligado")), "estado": info.get("estado")}
     if settings.whatsapp_provider != "cloud":
         return {"provider": settings.whatsapp_provider, "ligado": True, "estado": "consola"}
     async with httpx.AsyncClient(timeout=10) as http:
@@ -238,7 +280,8 @@ _client: WhatsAppClient | None = None
 def get_whatsapp() -> WhatsAppClient:
     global _client
     if _client is None:
-        _client = CloudAPIClient() if settings.whatsapp_provider == "cloud" else ConsoleClient()
+        p = settings.whatsapp_provider
+        _client = CloudAPIClient() if p == "cloud" else OpenWABridgeClient() if p == "openwa" else ConsoleClient()
     return _client
 
 

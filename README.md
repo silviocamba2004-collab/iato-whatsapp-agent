@@ -37,6 +37,7 @@ iato-whatsapp-agent/
 │   └── base_conhecimento.md # ÚNICA fonte de factos sobre a IATO (editar aqui)
 ├── scripts/simular.py       # conversar com o agente no terminal
 ├── scripts/testar_ferramentas.py  # teste real das 4 ferramentas com o Claude
+├── openwa-bridge/           # ponte openWA (Node.js), SÓ PARA TESTES com QR code
 ├── tests/test_agent.py      # testes com Claude simulado (não gastam API)
 ├── .env.example
 ├── requirements.txt      # produção
@@ -353,6 +354,62 @@ ngrok http 8000
 4. Envie uma mensagem do seu telemóvel para o número da IATO (**+244 927 032 359**), ou para o número de teste da Meta enquanto o oficial não estiver registado.
 
 O endereço do túnel muda sempre que o reinicia. Para produção, use a VPS (`DEPLOY_VPS.md`).
+
+### 6. WhatsApp real por QR code, com openWA (só testes)
+
+> ⚠️ **O openWA não é uma API oficial.** Liga-se ao WhatsApp Web e a Meta pode bloquear o número que o usar.
+> - Use **um número de testes** (por exemplo, um chip pré-pago), nunca o número oficial.
+> - A ponte **recusa-se a funcionar com o +244 927 032 359**.
+> - Em produção, use a Cloud API (`WHATSAPP_PROVIDER=cloud`).
+
+Na v5 do openWA, o servidor dele ainda não envia webhooks. Por isso o projecto inclui uma pequena ponte em Node.js (`openwa-bridge/`), que funciona assim:
+
+```
+Telemóvel de testes ⇄ WhatsApp Web (openWA, Chromium) ⇄ openwa-bridge :8002 ⇄ agente :8000 (/webhook/openwa)
+```
+
+**No seu computador.** Requisitos: Node.js 22 ou mais recente, Google Chrome e `zstd`. No Ubuntu, instale o `zstd` com `sudo apt install zstd`; no macOS, com `brew install zstd`.
+
+1. Gere um token para a ponte:
+
+```bash
+openssl rand -hex 24
+```
+
+2. No `.env`, ponha `WHATSAPP_PROVIDER=openwa`, `OPENWA_BRIDGE_TOKEN=` com o token gerado, e a `ANTHROPIC_API_KEY`.
+
+3. Terminal 1, o agente:
+
+```bash
+uvicorn app.main:app --port 8000
+```
+
+4. Terminal 2, a ponte. Lê o mesmo `.env`.
+
+```bash
+cd openwa-bridge && npm install && npm start
+```
+
+5. No telemóvel **de testes**, vá a WhatsApp → Dispositivos ligados → Ligar dispositivo e leia o QR que aparece no terminal 2.
+6. De outro telemóvel, envie uma mensagem para o número de testes. O agente responde ao fim de cerca de 8 s.
+
+Se o Chrome não for encontrado, indique o caminho do executável em `OPENWA_CHROME_PATH`. No Linux, por exemplo, `OPENWA_CHROME_PATH=/usr/bin/google-chrome`.
+
+**Na VPS, com Docker:** no `.env`, ponha `COMPOSE_PROFILES=openwa-teste` e `WHATSAPP_PROVIDER=openwa`. Depois suba os contentores:
+
+```bash
+docker compose up -d --build
+```
+
+Para ver o QR:
+
+```bash
+docker compose logs -f openwa-bridge
+```
+
+A sessão fica guardada no volume `openwa_sessao`.
+
+**Voltar à produção oficial:** ponha `WHATSAPP_PROVIDER=cloud` e deixe `COMPOSE_PROFILES` vazio. No telemóvel de testes, remova o dispositivo em «Dispositivos ligados».
 
 ## Administração
 
