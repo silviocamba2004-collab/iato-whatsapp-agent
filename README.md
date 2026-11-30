@@ -147,7 +147,21 @@ A Cloud API é autorizada, mas a Meta acompanha a **qualidade** de cada número.
 | `lembrete_reuniao` | `Olá, {{1}}. Lembramos a sua conversa de diagnóstico com a IATO: {{2}}. {{3}}` | Lembrete automático. Para o activar, ponha `WHATSAPP_TEMPLATE_LEMBRETE=lembrete_reuniao` no `.env` |
 | `seguimento_conversa` | `Olá, {{1}}. Ficou alguma dúvida sobre {{2}}? Se quiser, marcamos uma conversa de 30 minutos.` | Seguimento manual, com `enviar_template_whatsapp` |
 
-### 3c. E-mail (Resend)
+### 3c. E-mail
+
+**Configuração actual (sem domínio próprio): Gmail por SMTP**, com apresentação profissional:
+- O cliente vê como remetente **«IATO · Assistente Virtual»**, e cada e-mail termina com a assinatura da IATO (`app/email_service.py`).
+- As respostas dos clientes vão para a equipa (`EMAIL_REPLY_TO`). Os alertas chegam às duas contas da equipa (`TEAM_ALERT_EMAILS`).
+- Na conta Gmail que envia (`SMTP_USER`), active a verificação em 2 passos. Depois crie uma **palavra-passe de aplicação** em https://myaccount.google.com/apppasswords e ponha-a em `SMTP_PASSWORD` no `.env` do servidor.
+
+**Endereço próprio da IATO (recomendado).** Não consigo criar contas de e-mail, mas o caminho é este:
+1. **Sem domínio, já:** criem uma conta Gmail dedicada, por exemplo `iato.agente@gmail.com`, e usem-na em `EMAIL_FROM` e `SMTP_USER`. Assim as contas pessoais ficam separadas do agente.
+2. **Com domínio (ex.: `iato.ao`):** registem o domínio e usem:
+   - **Zoho Mail** (plano gratuito para domínio próprio) ou **Google Workspace**, para caixas como `geral@iato.ao`;
+   - ou **Cloudflare Email Routing** (gratuito), para reencaminhar `geral@iato.ao` para os Gmails actuais.
+3. Com o domínio verificado no **Resend** (passos abaixo), mudem para `EMAIL_PROVIDER=resend` e `EMAIL_FROM=IATO <agente@iato.ao>`.
+
+#### Resend (quando houver domínio)
 
 1. Crie conta em **https://resend.com**.
 2. Em **Domains → Add domain**, adicione o domínio da IATO (por exemplo `iato.ao`). Crie no DNS os registos que o Resend indicar e espere pela verificação.

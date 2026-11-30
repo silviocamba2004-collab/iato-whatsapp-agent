@@ -98,6 +98,8 @@ class Settings:
     # E-mail: alertas à equipa, confirmações e lembretes ao cliente
     email_provider: str = os.getenv("EMAIL_PROVIDER", "console").lower()  # resend | smtp | console
     email_from: str = os.getenv("EMAIL_FROM", "")
+    # Para onde vão as respostas dos clientes aos e-mails do agente (ex.: a equipa)
+    email_reply_to: list[str] = field(default_factory=lambda: _list("EMAIL_REPLY_TO"))
     resend_api_key: str = os.getenv("RESEND_API_KEY", "")
     smtp_host: str = os.getenv("SMTP_HOST", "")
     smtp_port: int = _int("SMTP_PORT", 587)

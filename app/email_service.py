@@ -21,6 +21,9 @@ log = logging.getLogger("iato.email")
 sent_console: list[dict] = []  # usado nos testes
 
 
+ASSINATURA = "\n\n—\nIATO · Ecossistema de crescimento digital\nConteúdo · Tráfego Pago · Branding · Audiovisual\nInstagram @iato.ao · https://iato-961v98-preview.freebuff.site/"
+
+
 def _html(texto: str) -> str:
     corpo = "<br>".join(html.escape(l) for l in texto.splitlines())
     return f'<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a">{corpo}</div>'
@@ -33,6 +36,7 @@ async def send_email(to: list[str] | str, assunto: str, texto: str) -> bool:
         log.warning("E-mail sem destinatário: %s", assunto)
         return False
     p = settings.email_provider
+    texto = texto + ASSINATURA
     try:
         if p == "resend":
             async with httpx.AsyncClient(timeout=20) as http:
@@ -40,7 +44,8 @@ async def send_email(to: list[str] | str, assunto: str, texto: str) -> bool:
                     "https://api.resend.com/emails",
                     headers={"Authorization": f"Bearer {settings.resend_api_key}"},
                     json={"from": settings.email_from, "to": destinatarios, "subject": assunto,
-                          "text": texto, "html": _html(texto)},
+                          "text": texto, "html": _html(texto),
+                          **({"reply_to": settings.email_reply_to} if settings.email_reply_to else {})},
                 )
             if r.status_code >= 400:
                 log.error("Resend %s: %s", r.status_code, r.text)
@@ -62,6 +67,8 @@ def _smtp_send(to: list[str], assunto: str, texto: str) -> None:
     msg["From"] = settings.email_from
     msg["To"] = ", ".join(to)
     msg["Subject"] = assunto
+    if settings.email_reply_to:
+        msg["Reply-To"] = ", ".join(settings.email_reply_to)
     msg.set_content(texto)
     msg.add_alternative(_html(texto), subtype="html")
     if settings.smtp_port == 465:
