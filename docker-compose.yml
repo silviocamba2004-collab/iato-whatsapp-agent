@@ -1,0 +1,129 @@
+# IATO · Agente de WhatsApp — produção
+#
+# Serviços sempre activos:   agent (FastAPI) + caddy (HTTPS automático)
+# Perfil "evolution":        evolution-api + postgres + redis (sessão de WhatsApp persistente)
+#
+# O perfil liga-se no .env com COMPOSE_PROFILES=evolution (ou deixe vazio para a Cloud API da Meta).
+#   docker compose up -d --build
+#   docker compose logs -f agent
+
+name: iato
+
+services:
+  agent:
+    build: .
+    image: iato-agent:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_PATH: /app/data/iato_agent.db
+      GOOGLE_SERVICE_ACCOUNT_FILE: /app/credentials/google-service-account.json
+      # Dentro do Docker, a Evolution API é alcançada pelo nome do serviço
+      EVOLUTION_API_URL: http://evolution-api:8080
+    volumes:
+      - ./data:/app/data
+      - ./credentials:/app/credentials:ro
+    ports:
+      - "127.0.0.1:8000:8000"   # só local; o público entra pelo Caddy
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on: [agent]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Defina DOMAIN no .env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # certificados HTTPS (não apagar)
+      - caddy_config:/config
+    logging: *logging
+
+  # ------------------------------------------------------------ Evolution API (opcional)
+  evolution-api:
+    profiles: [evolution]
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:8080:8080"   # painel /manager só via túnel SSH
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://localhost:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-}
+      LANGUAGE: pt-BR
+      LOG_LEVEL: ERROR,WARN,INFO
+      DEL_INSTANCE: "false"                # nunca apagar a sessão por inactividade
+      CONFIG_SESSION_PHONE_CLIENT: IATO
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      TELEMETRY_ENABLED: "false"
+      # Postgres: guarda a sessão do WhatsApp (sobrevive a reinícios)
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${POSTGRES_PASSWORD:-}@postgres:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: iato
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"   # o histórico fica no agente; poupa disco
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      # Redis: cache
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+    volumes:
+      - evolution_instances:/evolution/instances
+    logging: *logging
+
+  postgres:
+    profiles: [evolution]
+    image: postgres:16.16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: evolution
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  redis:
+    profiles: [evolution]
+    image: redis:8.4.8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
+  evolution_instances:
+  postgres_data:
+  redis_data:

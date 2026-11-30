@@ -1,0 +1,108 @@
+"""Configuração lida do ambiente (.env)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import date, time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _bool(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    if v is None or v.strip() == "":
+        return default
+    return v.strip().lower() in {"1", "true", "yes", "sim", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    v = os.getenv(name, "").strip()
+    return int(v) if v else default
+
+
+def _list(name: str) -> list[str]:
+    return [x.strip() for x in os.getenv(name, "").split(",") if x.strip()]
+
+
+def _hours(raw: str) -> list[tuple[time, time]]:
+    out = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        a, b = part.split("-")
+        out.append((time.fromisoformat(a.strip()), time.fromisoformat(b.strip())))
+    return out
+
+
+@dataclass
+class Settings:
+    port: int = _int("PORT", 8000)
+    log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    timezone: str = os.getenv("TIMEZONE", "Africa/Luanda")
+    admin_token: str = os.getenv("ADMIN_TOKEN", "")
+
+    whatsapp_provider: str = os.getenv("WHATSAPP_PROVIDER", "console").lower()
+    wa_access_token: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
+    wa_phone_number_id: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    wa_verify_token: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
+    wa_app_secret: str = os.getenv("WHATSAPP_APP_SECRET", "")
+    wa_api_version: str = os.getenv("WHATSAPP_API_VERSION", "v21.0")
+    evolution_url: str = os.getenv("EVOLUTION_API_URL", "http://localhost:8080").rstrip("/")
+    evolution_api_key: str = os.getenv("EVOLUTION_API_KEY", "")
+    evolution_instance: str = os.getenv("EVOLUTION_INSTANCE", "iato")
+    evolution_webhook_token: str = os.getenv("EVOLUTION_WEBHOOK_TOKEN", "")
+    debounce_seconds: float = float(os.getenv("DEBOUNCE_SECONDS", "8") or 8)
+
+    llm_model: str = os.getenv("LLM_MODEL", "claude-opus-5-5")
+    llm_effort: str = os.getenv("LLM_EFFORT", "low")
+    llm_max_tokens: int = _int("LLM_MAX_TOKENS", 4000)
+    llm_refusal_fallback: bool = _bool("LLM_REFUSAL_FALLBACK", True)
+
+    calendar_provider: str = os.getenv("CALENDAR_PROVIDER", "local").lower()
+    google_sa_file: str = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "./credentials/google-service-account.json")
+    google_calendar_id: str = os.getenv("GOOGLE_CALENDAR_ID", "")
+    google_busy_calendar_ids: list[str] = field(default_factory=lambda: _list("GOOGLE_BUSY_CALENDAR_IDS"))
+
+    meeting_duration_min: int = _int("MEETING_DURATION_MIN", 30)
+    meeting_buffer_min: int = _int("MEETING_BUFFER_MIN", 15)
+    meeting_weekdays: list[int] = field(
+        default_factory=lambda: [int(x) for x in _list("MEETING_WEEKDAYS")] or [1, 2, 3, 4, 5]
+    )
+    meeting_hours: list[tuple[time, time]] = field(
+        default_factory=lambda: _hours(os.getenv("MEETING_HOURS", "09:00-12:00,14:00-17:00"))
+    )
+    meeting_min_notice_hours: int = _int("MEETING_MIN_NOTICE_HOURS", 3)
+    meeting_max_days_ahead: int = _int("MEETING_MAX_DAYS_AHEAD", 21)
+    meeting_blocked_dates: list[date] = field(
+        default_factory=lambda: [date.fromisoformat(d) for d in _list("MEETING_BLOCKED_DATES")]
+    )
+    meeting_video_link: str = os.getenv("MEETING_VIDEO_LINK", "")
+    meeting_address: str = os.getenv("MEETING_ADDRESS", "")
+
+    database_path: str = os.getenv("DATABASE_PATH", "./data/iato_agent.db")
+    sheets_enabled: bool = _bool("SHEETS_ENABLED", False)
+    sheets_spreadsheet_id: str = os.getenv("SHEETS_SPREADSHEET_ID", "")
+    sheets_tab_name: str = os.getenv("SHEETS_TAB_NAME", "Leads")
+
+    handoff_notify_numbers: list[str] = field(default_factory=lambda: _list("HANDOFF_NOTIFY_NUMBERS"))
+    human_hours: str = os.getenv("HUMAN_HOURS", "segunda a sexta, das 8h às 17h")
+
+    session_reset_days: int = _int("SESSION_RESET_DAYS", 30)
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
+    def busy_calendars(self) -> list[str]:
+        return self.google_busy_calendar_ids or [self.google_calendar_id]
+
+
+settings = Settings()

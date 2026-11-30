@@ -1,0 +1,197 @@
+"""Ciclo do agente: memória por telefone + Claude + ferramentas + protecções de saída."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime
+from typing import Any
+
+import anthropic
+
+from .config import BASE_DIR, settings
+from .db import get_db, now_utc
+from .calendar_service import DIAS, MESES, label
+from .tools import TOOLS, ToolContext, run_tool
+
+log = logging.getLogger("iato.agent")
+
+MAX_TOOL_ROUNDS = 6
+PROMPTS = BASE_DIR / "prompts"
+
+FALLBACK_TECNICO = (
+    "Peço desculpa, tive uma falha técnica. "
+    "A equipa da IATO vai responder-lhe em breve por aqui."
+)
+RESPOSTA_PRECO_SEGURA = (
+    "O investimento depende do que o seu negócio precisa. "
+    "Por isso começamos com uma conversa de diagnóstico de 30 minutos, sem compromisso. "
+    "Posso ver horários com os nossos CEOs?"
+)
+
+# Valores monetários: "150 000 Kz", "Kz 150.000", "200 mil kwanzas", "$500", "300 USD"...
+_MONEY = re.compile(
+    r"(\d[\d\.\,\s]*\s*(mil\s+|milh[õo]es\s+(de\s+)?)?(kz|kwanzas?|aoa|usd|d[oó]lares?|eur|euros?|€|\$))"
+    r"|((kz|aoa|usd|eur|€|\$)\s*\d)",
+    re.IGNORECASE,
+)
+
+
+def load_system_prompt() -> str:
+    parts = [(PROMPTS / "system_prompt.md").read_text(encoding="utf-8")]
+    kb = PROMPTS / "base_conhecimento.md"
+    if kb.exists():
+        parts.append("\n\n# BASE DE CONHECIMENTO (única fonte de factos sobre a IATO)\n\n" + kb.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+SYSTEM_PROMPT = load_system_prompt()
+_client: anthropic.AsyncAnthropic | None = None
+
+
+def get_client() -> anthropic.AsyncAnthropic:
+    global _client
+    if _client is None:
+        _client = anthropic.AsyncAnthropic()
+    return _client
+
+
+def set_client(client: Any) -> None:
+    global _client
+    _client = client
+
+
+# ---------------------------------------------------------------- utilidades
+def _agora() -> str:
+    t = now_utc().astimezone(settings.tz)
+    return f"{DIAS[t.weekday()]}, {t.day} de {MESES[t.month - 1]} de {t.year}, {t:%H:%M} (hora de Luanda)"
+
+
+def _lead_context(telefone: str, nome_wa: str | None) -> str | None:
+    lead = get_db().get_lead(telefone)
+    if not lead and not nome_wa:
+        return None
+    if not lead:
+        return f"[Contexto do sistema] Nome no perfil de WhatsApp: {nome_wa}. Lead novo."
+    keep = ["nome", "empresa", "sector", "perfil", "objectivo", "momento", "fase", "classificacao",
+            "proximo_passo", "notas"]
+    dados = {k: lead[k] for k in keep if lead.get(k)}
+    if lead.get("reuniao_inicio"):
+        dados["reuniao"] = label(datetime.fromisoformat(lead["reuniao_inicio"]))
+    return ("[Contexto do sistema] Este contacto já falou connosco antes. Dados no CRM: "
+            + json.dumps(dados, ensure_ascii=False) + ". Não repita perguntas já respondidas.")
+
+
+def to_whatsapp(text: str) -> list[str]:
+    """Markdown → formatação WhatsApp; divide em até 3 mensagens pelos parágrafos."""
+    text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
+    text = re.sub(r"^#+\s*", "", text, flags=re.MULTILINE).strip()
+    parts = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(parts) > 3:
+        parts = parts[:2] + ["\n\n".join(parts[2:])]
+    return parts
+
+
+def contains_price(text: str) -> bool:
+    return bool(_MONEY.search(text))
+
+
+def _final_text(content: list[dict[str, Any]]) -> str:
+    return "\n\n".join(b["text"] for b in content if b.get("type") == "text" and b.get("text", "").strip())
+
+
+async def _call_claude(messages: list[dict[str, Any]], allow_tools: bool = True):
+    kwargs: dict[str, Any] = dict(
+        model=settings.llm_model,
+        max_tokens=settings.llm_max_tokens,
+        system=SYSTEM_PROMPT,
+        tools=TOOLS,
+        messages=messages,
+        output_config={"effort": settings.llm_effort},
+        cache_control={"type": "ephemeral"},
+    )
+    if not allow_tools:
+        kwargs["tool_choice"] = {"type": "none"}
+    client = get_client()
+    if settings.llm_refusal_fallback and "haiku" not in settings.llm_model:
+        return await client.beta.messages.create(
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+        )
+    return await client.messages.create(**kwargs)
+
+
+# ---------------------------------------------------------------- turno
+async def respond(telefone: str, textos: list[str], nome_wa: str | None = None) -> list[str]:
+    """Processa um lote de mensagens do lead e devolve as mensagens a enviar ([] = não responder)."""
+    db = get_db()
+    conv = db.get_conversation(telefone)
+    if conv["modo"] == "humano":
+        return []
+    session_id = conv["session_id"]
+    history = db.load_history(telefone, session_id)
+
+    blocks: list[dict[str, Any]] = []
+    if not history:
+        ctx_txt = _lead_context(telefone, nome_wa)
+        if ctx_txt:
+            blocks.append({"type": "text", "text": ctx_txt})
+    nota = db.pop_note(telefone)
+    if nota:
+        blocks.append({"type": "text", "text": f"[Nota da equipa IATO, para seu contexto] {nota}"})
+    blocks.append({"type": "text", "text": f"[Agora: {_agora()}]"})
+    blocks.append({"type": "text", "text": "\n".join(textos)})
+
+    user_msg = {"role": "user", "content": blocks}
+    messages = [*history, user_msg]
+    new_msgs: list[dict[str, Any]] = [user_msg]
+    ctx = ToolContext(telefone=telefone, nome_whatsapp=nome_wa)
+
+    final_content: list[dict[str, Any]] = []
+    try:
+        for rnd in range(MAX_TOOL_ROUNDS + 1):
+            resp = await _call_claude(messages, allow_tools=rnd < MAX_TOOL_ROUNDS)
+            if resp.stop_reason == "refusal":
+                log.warning("Recusa do modelo para %s: %s", telefone, getattr(resp, "stop_details", None))
+                final_content = [{"type": "text", "text": FALLBACK_TECNICO}]
+                new_msgs.append({"role": "assistant", "content": final_content})
+                await run_tool(ctx, "transferir_para_humano", {
+                    "motivo": "agente_bloqueado", "urgencia": "normal",
+                    "resumo": "O modelo recusou responder. Ver transcrição da conversa."})
+                break
+            content = [b.to_dict() for b in resp.content]
+            assistant = {"role": "assistant", "content": content}
+            messages.append(assistant)
+            new_msgs.append(assistant)
+            final_content = content
+
+            if resp.stop_reason == "pause_turn":
+                continue
+            if resp.stop_reason != "tool_use":
+                break
+
+            results = []
+            for b in resp.content:
+                if b.type != "tool_use":
+                    continue
+                out, is_err = await run_tool(ctx, b.name, dict(b.input))
+                log.info("tool %s(%s) -> %s", b.name, json.dumps(b.input, ensure_ascii=False)[:300], out[:300])
+                results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": is_err})
+            tool_msg = {"role": "user", "content": results}
+            messages.append(tool_msg)
+            new_msgs.append(tool_msg)
+    except anthropic.APIError:
+        log.exception("Erro na API do Claude para %s", telefone)
+        # Não gravamos o turno incompleto: o histórico fica consistente para a próxima tentativa
+        await run_tool(ctx, "transferir_para_humano", {
+            "motivo": "agente_bloqueado", "urgencia": "alta",
+            "resumo": "Falha técnica na API do modelo. O lead ficou sem resposta: " + " / ".join(textos)[:500]})
+        return [FALLBACK_TECNICO]
+
+    db.append_messages(telefone, session_id, new_msgs)
+    text = _final_text(final_content)
+    if not text:
+        return []
+    if contains_price(text):
+        log.error("BLOQUEADO: resposta com valores para %s: %r", telefone, text)
+        text = RESPOSTA_PRECO_SEGURA
+    return to_whatsapp(text)
