@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -13,8 +14,10 @@ from typing import Any
 from .calendar_service import free_slots, get_calendar, is_slot_bookable, label
 from .config import settings
 from .db import get_db, now_utc
+from .email_service import send_email
 from .sheets import sync_lead
-from .whatsapp import get_whatsapp
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$")
 
 log = logging.getLogger("iato.tools")
 
@@ -79,12 +82,14 @@ TOOLS: list[dict[str, Any]] = [
                 "modalidade": {"type": "string", "enum": ["chamada", "videochamada", "presencial"]},
                 "nome": {"type": "string", "description": "Nome do lead."},
                 "empresa": _nullable("string", "Empresa ou marca do lead."),
+                "email": _nullable("string", "E-mail do lead para a confirmação e os lembretes. "
+                                             "Peça-o antes de marcar; null só se o lead recusar dar."),
                 "resumo_lead": {
                     "type": "string",
                     "description": "3 linhas para preparar os CEOs: negócio, objectivo, obstáculo/momento.",
                 },
             },
-            "required": ["inicio", "modalidade", "nome", "empresa", "resumo_lead"],
+            "required": ["inicio", "modalidade", "nome", "empresa", "email", "resumo_lead"],
             "additionalProperties": False,
         },
     },
@@ -100,6 +105,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "nome": _nullable("string", "Nome do contacto."),
+                "email": _nullable("string", "E-mail do contacto."),
                 "empresa": _nullable("string", "Empresa ou marca."),
                 "sector": _nullable("string", "Sector de actividade."),
                 "perfil": _nullable("string", "Papel do contacto.",
@@ -128,7 +134,7 @@ TOOLS: list[dict[str, Any]] = [
                 "notas": _nullable("string", "Observações úteis para a equipa."),
             },
             "required": [
-                "nome", "empresa", "sector", "perfil", "origem", "presenca_actual", "objectivo", "momento",
+                "nome", "email", "empresa", "sector", "perfil", "origem", "presenca_actual", "objectivo", "momento",
                 "decisor", "areas_interesse", "sinais", "fase", "proximo_passo", "data_proximo_passo",
                 "motivo_perda", "notas",
             ],
@@ -187,7 +193,7 @@ async def verificar_agenda(ctx: ToolContext, data_inicio: str | None, data_fim: 
 
 
 async def agendar_reuniao(ctx: ToolContext, inicio: str, modalidade: str, nome: str,
-                          empresa: str | None, resumo_lead: str) -> dict[str, Any]:
+                          empresa: str | None, resumo_lead: str, email: str | None = None) -> dict[str, Any]:
     db = get_db()
     lead = db.get_lead(ctx.telefone) or {}
     if lead.get("reuniao_inicio"):
@@ -201,6 +207,9 @@ async def agendar_reuniao(ctx: ToolContext, inicio: str, modalidade: str, nome: 
         return {"ok": False, "erro": "Formato de 'inicio' inválido. Use o valor devolvido por verificar_agenda."}
     if start.tzinfo is None:
         start = start.replace(tzinfo=settings.tz)
+    email = (email or "").strip() or None
+    if email and not EMAIL_RE.match(email):
+        return {"ok": False, "erro": f"O e-mail '{email}' parece inválido. Confirme-o com o lead."}
     ok, why = await is_slot_bookable(start)
     if not ok:
         return {"ok": False, "erro": f"{why} Chame verificar_agenda e proponha outros horários."}
@@ -210,29 +219,63 @@ async def agendar_reuniao(ctx: ToolContext, inicio: str, modalidade: str, nome: 
         settings.meeting_video_link if modalidade == "videochamada" else None)
     titulo = f"Diagnóstico IATO — {empresa or nome}"
     descricao = (
-        f"Lead: {nome}\nEmpresa: {empresa or '-'}\nWhatsApp: +{ctx.telefone}\nModalidade: {modalidade}\n\n"
+        f"Lead: {nome}\nEmpresa: {empresa or '-'}\nWhatsApp: +{ctx.telefone}\nE-mail: {email or '-'}\n"
+        f"Modalidade: {modalidade}\n\n"
         f"Resumo:\n{resumo_lead}\n\n"
         f"Objectivo: {lead.get('objectivo') or '-'}\nMomento: {lead.get('momento') or '-'}\n"
         f"Classificação: {lead.get('classificacao') or '-'} ({lead.get('pontuacao') or '-'} pts)\n\n"
         "Marcado automaticamente pelo assistente de WhatsApp da IATO."
     )
-    ev = await get_calendar().create_event(start, end, titulo, descricao, local)
+    criar_meet = modalidade == "videochamada" and not settings.meeting_video_link
+    ev = await get_calendar().create_event(start, end, titulo, descricao, local,
+                                           convidado=email, criar_meet=criar_meet)
+    if modalidade == "videochamada":
+        local = ev.get("meet_link") or settings.meeting_video_link or None
     updated = db.upsert_lead(ctx.telefone, {
-        "nome": nome, "empresa": empresa, "fase": "Conversa marcada",
-        "reuniao_inicio": start.isoformat(), "reuniao_modalidade": modalidade,
+        "nome": nome, "empresa": empresa, "email": email, "fase": "Conversa marcada",
+        "reuniao_inicio": start.isoformat(), "reuniao_modalidade": modalidade, "reuniao_local": local,
         "reuniao_evento_id": ev.get("id"), "proximo_passo": "Conversa de diagnóstico com os CEOs",
         "data_proximo_passo": start.astimezone(settings.tz).date().isoformat(),
+        # Lembretes cujo prazo já passou no momento da marcação não são enviados
+        "lembretes_enviados": [h for h in settings.reminder_hours
+                               if start - now_utc() <= timedelta(hours=h)],
     })
     await sync_lead(updated)
+
     res: dict[str, Any] = {"ok": True, "quando": label(start), "duracao_min": settings.meeting_duration_min,
                            "modalidade": modalidade}
     if modalidade == "videochamada":
-        res["link"] = settings.meeting_video_link or "A equipa envia o link antes da reunião."
+        res["link"] = local or "A equipa envia o link antes da reunião."
     if modalidade == "presencial":
         res["morada"] = settings.meeting_address or "A equipa confirma a morada."
     if modalidade == "chamada":
         res["nota"] = f"Os CEOs ligam para +{ctx.telefone} à hora marcada."
+    if email:
+        await send_email(email, f"Confirmado: conversa de diagnóstico IATO — {label(start)}",
+                         confirmacao_email(nome, start, modalidade, local, ctx.telefone))
+        res["email"] = ("Confirmação enviada por e-mail" + (" e convite na agenda" if ev.get("convite_enviado") else "")
+                        + ". Lembretes por e-mail 24 h e 1 h antes.")
+    await send_email(settings.team_alert_emails, f"Nova reunião de diagnóstico: {empresa or nome} — {label(start)}",
+                     descricao)
     return res
+
+
+def confirmacao_email(nome: str, start: datetime, modalidade: str, local: str | None, telefone: str) -> str:
+    onde = {
+        "videochamada": f"Videochamada: {local or 'enviamos o link antes da reunião'}",
+        "presencial": f"Presencial: {local or 'confirmamos a morada antes da reunião'}",
+        "chamada": f"Chamada telefónica: ligamos para +{telefone}",
+    }[modalidade]
+    return (
+        f"Olá, {nome}.\n\n"
+        f"Confirmamos a nossa conversa de diagnóstico:\n"
+        f"Quando: {label(start)} (hora de Luanda)\n"
+        f"Duração: {settings.meeting_duration_min} minutos\n"
+        f"{onde}\n\n"
+        "Se puder, tenha à mão os endereços das suas páginas e uma ideia do que quer alcançar nos próximos meses.\n\n"
+        "Precisa de mudar a hora? Responda a esta conversa no WhatsApp.\n\n"
+        "Até breve,\nEquipa IATO"
+    )
 
 
 async def registar_lead(ctx: ToolContext, **campos: Any) -> dict[str, Any]:
@@ -262,18 +305,20 @@ async def transferir_para_humano(ctx: ToolContext, motivo: str, resumo: str, urg
     db.set_mode(ctx.telefone, "humano")
     ctx.handoff_done = True
     lead = db.get_lead(ctx.telefone) or {}
+    quem = lead.get("nome") or ctx.nome_whatsapp or f"+{ctx.telefone}"
+    assunto = f"{'[URGENTE] ' if urgencia == 'alta' else ''}Atendimento humano: {quem} — {motivo}"
+    ultimas = "\n".join(f"  {t['autor']}: {t['texto']}" for t in db.transcript(ctx.telefone, 8))
     alerta = (
-        f"{'🔴 URGENTE · ' if urgencia == 'alta' else ''}Transferência do assistente IATO\n"
-        f"Lead: {lead.get('nome') or ctx.nome_whatsapp or '-'} ({lead.get('empresa') or '-'})\n"
-        f"WhatsApp: +{ctx.telefone}\nMotivo: {motivo}\n\n{resumo}\n\n"
-        f"O assistente está em pausa nesta conversa. Para o reactivar: POST /admin/conversas/{ctx.telefone}/devolver"
+        f"O assistente de WhatsApp passou esta conversa para a equipa.\n\n"
+        f"Lead: {quem}\nEmpresa: {lead.get('empresa') or '-'}\nWhatsApp: +{ctx.telefone} "
+        f"(https://wa.me/{ctx.telefone})\nE-mail: {lead.get('email') or '-'}\n"
+        f"Motivo: {motivo}\nUrgência: {urgencia}\n\nResumo:\n{resumo}\n\n"
+        f"Últimas mensagens:\n{ultimas or '  -'}\n\n"
+        "Responda ao lead nas próximas 24 h (janela da Meta). O assistente fica em pausa nesta conversa.\n"
+        f"Para o reactivar: POST /admin/conversas/{ctx.telefone}/devolver"
     )
-    wa = get_whatsapp()
-    for num in settings.handoff_notify_numbers:
-        try:
-            await wa.send_text(num, alerta)
-        except Exception:
-            log.exception("Falha ao notificar %s", num)
+    if not await send_email(settings.team_alert_emails, assunto, alerta):
+        log.error("ALERTA NÃO ENVIADO por e-mail: %s\n%s", assunto, alerta)
     log.warning("HANDOFF %s motivo=%s urgencia=%s", ctx.telefone, motivo, urgencia)
     return {"ok": True, "horario_equipa": settings.human_hours,
             "instrucao": "Diga ao lead, numa mensagem curta, que a equipa da IATO responde em breve "

@@ -1,6 +1,7 @@
 """Ciclo do agente: memória por telefone + Claude + ferramentas + protecções de saída."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -52,7 +53,8 @@ _client: anthropic.AsyncAnthropic | None = None
 def get_client() -> anthropic.AsyncAnthropic:
     global _client
     if _client is None:
-        _client = anthropic.AsyncAnthropic()
+        # As novas tentativas são feitas por nós (_call_claude), com esperas previsíveis
+        _client = anthropic.AsyncAnthropic(max_retries=0, timeout=60.0)
     return _client
 
 
@@ -113,11 +115,35 @@ async def _call_claude(messages: list[dict[str, Any]], allow_tools: bool = True)
     if not allow_tools:
         kwargs["tool_choice"] = {"type": "none"}
     client = get_client()
-    if settings.llm_refusal_fallback and "haiku" not in settings.llm_model:
-        return await client.beta.messages.create(
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
-        )
-    return await client.messages.create(**kwargs)
+
+    async def once():
+        if settings.llm_refusal_fallback and "haiku" not in settings.llm_model:
+            return await client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+            )
+        return await client.messages.create(**kwargs)
+
+    # Chamada original + uma nova tentativa por cada espera (por omissão 1 s, 2 s, 4 s)
+    delays = settings.llm_retry_delays
+    for attempt in range(len(delays) + 1):
+        try:
+            return await once()
+        except Exception as e:
+            if attempt == len(delays) or not is_retryable(e):
+                raise
+            log.warning("API do Claude falhou (%s); nova tentativa em %ss (%d/%d)",
+                        type(e).__name__, delays[attempt], attempt + 1, len(delays))
+            await asyncio.sleep(delays[attempt])
+
+
+def is_retryable(e: Exception) -> bool:
+    """Falhas temporárias: rede, timeout, limite de taxa, sobrecarga ou erro do servidor.
+    Erros do pedido (400, 401, 403, 404) não melhoram com nova tentativa."""
+    if isinstance(e, (anthropic.APIConnectionError, anthropic.APITimeoutError, anthropic.RateLimitError)):
+        return True
+    if isinstance(e, anthropic.APIStatusError):
+        return e.status_code in (408, 409, 429) or e.status_code >= 500
+    return False
 
 
 # ---------------------------------------------------------------- turno

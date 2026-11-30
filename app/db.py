@@ -11,10 +11,11 @@ from typing import Any
 from .config import settings
 
 LEAD_FIELDS = [
-    "nome", "empresa", "sector", "perfil", "origem", "presenca_actual", "objectivo",
+    "nome", "email", "empresa", "sector", "perfil", "origem", "presenca_actual", "objectivo",
     "momento", "decisor", "areas_interesse", "sinais", "pontuacao", "classificacao", "fase",
     "proximo_passo", "data_proximo_passo", "motivo_perda", "notas",
-    "reuniao_inicio", "reuniao_modalidade", "reuniao_evento_id",
+    "reuniao_inicio", "reuniao_modalidade", "reuniao_evento_id", "reuniao_local",
+    "lembretes_enviados",
 ]
 
 SCHEMA = f"""
@@ -86,6 +87,11 @@ class DB:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            # Migração simples: acrescenta colunas novas a bases de dados antigas
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(leads)")}
+            for f in LEAD_FIELDS:
+                if f not in cols:
+                    self.conn.execute(f"ALTER TABLE leads ADD COLUMN {f} TEXT")
             self.conn.commit()
 
     # ------------------------------------------------------------ conversa
@@ -210,6 +216,13 @@ class DB:
                 )
             self.conn.commit()
         return self.get_lead(telefone) or {}
+
+    def upcoming_meetings(self) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM leads WHERE reuniao_inicio IS NOT NULL").fetchall()
+        # Comparação em datetime (as datas guardadas têm fusos diferentes, não dá para comparar texto)
+        agora = now_utc()
+        return [dict(r) for r in rows if datetime.fromisoformat(r["reuniao_inicio"]) > agora]
 
     def list_leads(self) -> list[dict[str, Any]]:
         with self.lock:

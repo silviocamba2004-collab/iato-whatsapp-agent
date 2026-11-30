@@ -6,22 +6,12 @@ Tempo estimado: 45 a 60 minutos.
 **Na VPS vão correr estes serviços:**
 
 ```
-Internet ──443──► Caddy (HTTPS automático) ──► agent :8000 (FastAPI)
-                                                  ▲   │
-                         (perfil evolution)       │   ▼
-                         Evolution API :8080 ◄────┘  SQLite (./data)
-                              │
-                     Postgres + Redis (sessão do WhatsApp persistente)
+Meta (WhatsApp Cloud API) ──HTTPS 443──► Caddy (certificado automático) ──► agent :8000 (FastAPI)
+                                                                              │
+                                 Claude API · Google Calendar · Resend (e-mail) · SQLite (./data)
 ```
 
-**Escolha antes de começar:**
-
-| Caminho | Quando usar | `.env` |
-|---|---|---|
-| **Evolution API** (QR code) | Para começar já. O número é ligado como num WhatsApp Web. Não é oficial e há algum risco de o número ser bloqueado. | `COMPOSE_PROFILES=evolution` · `WHATSAPP_PROVIDER=evolution` |
-| **Cloud API da Meta** | Produção oficial, sem risco de bloqueio. Exige configurar a app na Meta (ver README). | `COMPOSE_PROFILES=` · `WHATSAPP_PROVIDER=cloud` |
-
-Pode começar pela Evolution API e mudar mais tarde. Basta trocar estas duas linhas e voltar a subir os contentores.
+O WhatsApp usa a **Cloud API oficial da Meta**, a forma autorizada de automatizar um número. Antes de começar, tenha a app da Meta configurada (README, secções 3 e 3b) e o e-mail configurado (README, secção 3c).
 
 ---
 
@@ -35,7 +25,7 @@ Pode começar pela Evolution API e mudar mais tarde. Basta trocar estas duas lin
    - **Name:** `iato-agente`
    - **Image:** clique em *Change image* e escolha **Canonical Ubuntu 24.04**.
    - **Shape:** clique em *Change shape*, escolha **Ampere** e depois **VM.Standard.A1.Flex**, com **2 OCPU e 12 GB de memória**. O limite gratuito é 4 OCPU e 24 GB no total.
-     - A alternativa AMD **VM.Standard.E2.1.Micro** tem só 1 GB. Chega para a Cloud API, mas é pouco para Evolution, Postgres e Redis.
+     - A alternativa AMD **VM.Standard.E2.1.Micro** tem só 1 GB. Chega para este projecto, mas tem de criar swap (passo 4).
    - **Networking:** deixe *Create new virtual cloud network* e *Assign a public IPv4 address* = **Yes**.
    - **SSH keys:** clique em *Generate a key pair for me* e **descarregue a chave privada** (`ssh-key-....key`). Guarde-a bem: sem ela não entra no servidor.
    - **Boot volume:** 50 GB (o padrão) chega. São gratuitos até 200 GB.
@@ -113,7 +103,7 @@ sudo ufw status verbose
 
 Deve ver 22, 80 e 443 com *ALLOW*.
 
-> O Docker gere as suas próprias regras e não passa pelo UFW. Por isso, o `docker-compose.yml` só publica 80 e 443 para a internet. O agente (8000) e a Evolution API (8080) ficam presos a `127.0.0.1`, inacessíveis de fora.
+> O Docker gere as suas próprias regras e não passa pelo UFW. Por isso, o `docker-compose.yml` só publica 80 e 443 para a internet. O agente (8000) fica preso a `127.0.0.1`, inacessível de fora.
 
 **Só na instância AMD de 1 GB:** crie 2 GB de swap.
 
@@ -150,7 +140,7 @@ sudo usermod -aG docker ubuntu && sudo systemctl enable --now docker
 ```
 
 ```bash
-sudo apt -y install git jq qrencode unattended-upgrades
+sudo apt -y install git unattended-upgrades
 ```
 
 Saia e volte a entrar por SSH, para o grupo `docker` ter efeito. Depois confirme:
@@ -196,7 +186,7 @@ cp .env.example .env
 Gere segredos aleatórios. Copie os valores impressos para o `.env`:
 
 ```bash
-for v in ADMIN_TOKEN EVOLUTION_API_KEY EVOLUTION_WEBHOOK_TOKEN POSTGRES_PASSWORD; do echo "$v=$(openssl rand -hex 24)"; done
+for v in ADMIN_TOKEN WHATSAPP_VERIFY_TOKEN; do echo "$v=$(openssl rand -hex 24)"; done
 ```
 
 ```bash
@@ -209,17 +199,19 @@ Preencha pelo menos:
 |---|---|
 | `DOMAIN` | `iato-agente.duckdns.org` (o seu) |
 | `ACME_EMAIL` | o seu e-mail |
-| `COMPOSE_PROFILES` | `evolution` (ou vazio para a Cloud API) |
-| `WHATSAPP_PROVIDER` | `evolution` (ou `cloud`) |
-| `EVOLUTION_API_KEY`, `EVOLUTION_WEBHOOK_TOKEN`, `POSTGRES_PASSWORD`, `ADMIN_TOKEN` | os valores gerados acima |
-| `EVOLUTION_INSTANCE` | `iato` |
+| `ADMIN_TOKEN`, `WHATSAPP_VERIFY_TOKEN` | os valores gerados acima |
+| `WHATSAPP_PROVIDER` | `cloud` |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET` | da app Meta (README, secção 3) |
 | `ANTHROPIC_API_KEY` | a chave da Anthropic |
+| `EMAIL_PROVIDER`, `EMAIL_FROM`, `RESEND_API_KEY` | do Resend (README, secção 3c) |
+| `TEAM_ALERT_EMAILS` | e-mail(s) da equipa que recebem os alertas |
 | `CALENDAR_PROVIDER` | `google` (ou `local` enquanto não configura) |
-| `GOOGLE_CALENDAR_ID`, `GOOGLE_BUSY_CALENDAR_IDS` | IDs das agendas (ver README) |
-| `HANDOFF_NOTIFY_NUMBERS` | números da equipa, sem `+` |
+| `GOOGLE_CALENDAR_ID`, `GOOGLE_BUSY_CALENDAR_IDS` | IDs das agendas (README, secção 4) |
 | `MEETING_*`, `HUMAN_HOURS` | regras da agenda e horário da equipa |
 
-Não precisa de mexer em `EVOLUTION_API_URL` nem em `DATABASE_PATH`. O `docker-compose.yml` define-os.
+O `WHATSAPP_APP_SECRET` é **obrigatório** em produção. Sem ele, o servidor recusa todos os webhooks, para impedir mensagens falsas.
+
+Não precisa de mexer em `DATABASE_PATH` nem em `GOOGLE_SERVICE_ACCOUNT_FILE`. O `docker-compose.yml` define-os.
 
 Envie a credencial Google **a partir do seu computador**. Este passo só é preciso com `CALENDAR_PROVIDER=google` ou Sheets.
 
@@ -235,13 +227,13 @@ chmod 600 .env credentials/* 2>/dev/null; sudo chown -R 1000:1000 data credentia
 
 ## 9. Subir tudo em segundo plano
 
-A primeira vez demora alguns minutos, porque constrói a imagem do agente e descarrega as outras:
+A primeira vez demora alguns minutos, porque constrói a imagem do agente:
 
 ```bash
 docker compose up -d --build
 ```
 
-Todos os serviços devem ficar *running*, e o agente *healthy*:
+Os dois serviços (`agent` e `caddy`) devem ficar *running*, e o agente *healthy*:
 
 ```bash
 docker compose ps
@@ -261,47 +253,28 @@ Para ver os logs em tempo real (Ctrl+C para sair):
 docker compose logs -f agent
 ```
 
-## 10. Ligar o WhatsApp
+## 10. Validar o agente e ligar o WhatsApp
 
-### Opção A: Evolution API (QR code)
-
-O script cria a instância, liga o webhook ao agente e mostra o QR no terminal:
+**1. Teste real das ferramentas** (Claude, agenda, marcação e escalonamento). Corre dentro do contentor e não envia nada a clientes:
 
 ```bash
-./scripts/evolution_qr.sh
+docker compose exec agent python -m scripts.testar_ferramentas
 ```
 
-No telemóvel do número da IATO, vá a **WhatsApp → Dispositivos ligados → Ligar dispositivo** e leia o QR. Quando aparecer `✓ WhatsApp ligado`, está pronto.
+Todas as linhas devem aparecer com ✓. Se alguma falhar, não avance: envie-me o resultado.
 
-Se o QR não ficar bem no terminal, use o código de emparelhamento. Ponha o número em formato internacional, sem `+`:
+**2. Webhook da Meta.** No painel da app, vá a **WhatsApp → Configuration → Webhook → Edit**:
+- Callback URL: `https://<DOMAIN>/webhook/whatsapp`
+- Verify token: o valor de `WHATSAPP_VERIFY_TOKEN`
+- Clique em **Verify and save** e, em **Webhook fields**, subscreva **messages**.
 
-```bash
-./scripts/evolution_qr.sh 2449XXXXXXXX
-```
-
-Também pode usar o painel da Evolution API pelo browser, através de um túnel SSH a partir do seu computador:
-
-```bash
-ssh -i ~/Downloads/ssh-key-*.key -L 8080:127.0.0.1:8080 ubuntu@<IP_PUBLICO>
-```
-
-Abra **http://localhost:8080/manager**. A *API Key* é o valor de `EVOLUTION_API_KEY`.
-
-A sessão fica guardada no Postgres e no volume `evolution_instances`. Sobrevive a reinícios dos contentores e do servidor, e não é preciso ler o QR outra vez.
-
-### Opção B: Cloud API da Meta
-
-1. No painel da Meta, vá a **WhatsApp → Configuration → Webhook**:
-   - Callback URL: `https://<DOMAIN>/webhook/whatsapp`
-   - Verify token: o mesmo valor de `WHATSAPP_VERIFY_TOKEN`
-2. Subscreva o campo **messages**.
-3. Os restantes passos estão no README, na secção «WhatsApp: opção A».
+**3. Número de produção.** Confirme que o número da IATO está registado em *WhatsApp Manager → Phone numbers*, com o estado *Connected*, e que tem o PIN de dois passos activo.
 
 ### Teste final
 
 De outro telemóvel, envie «Olá» para o número da IATO. Ao fim de cerca de 8 s deve chegar a resposta do assistente.
 
-Para confirmar que o WhatsApp está ligado:
+Para confirmar o estado do número e a qualidade na Meta:
 
 ```bash
 curl -s https://$(grep ^DOMAIN= .env | cut -d= -f2)/health/whatsapp
@@ -314,25 +287,25 @@ Em **https://uptimerobot.com**, crie dois monitores **HTTP(s)** com intervalo de
 | Monitor | URL | Alerta quando |
 |---|---|---|
 | IATO · servidor | `https://<DOMAIN>/health` | O servidor, o Caddy ou a base de dados caem |
-| IATO · WhatsApp | `https://<DOMAIN>/health/whatsapp` | O número se desliga (devolve 503) |
+| IATO · WhatsApp | `https://<DOMAIN>/health/whatsapp` | O token da Meta expira, o número fica desligado ou a qualidade passa a vermelha (devolve 503) |
 
-Configure os alertas por e-mail ou Telegram. Se o segundo monitor disparar, volte a correr `./scripts/evolution_qr.sh`.
+Configure os alertas por e-mail ou Telegram. Se o segundo monitor disparar, veja o número em *WhatsApp Manager → Phone numbers* e o token em `WHATSAPP_ACCESS_TOKEN`.
 
 ## 12. Operação do dia-a-dia
 
 | Tarefa | Comando (na pasta `~/iato-whatsapp-agent`) |
 |---|---|
 | Actualizar o código | `git pull && docker compose up -d --build` |
-| Ver logs | `docker compose logs -f agent` (ou `evolution-api`, `caddy`) |
+| Ver logs | `docker compose logs -f agent` (ou `caddy`) |
 | Reiniciar o agente | `docker compose restart agent` |
 | Parar tudo | `docker compose down` |
 | Estado | `docker compose ps` |
 | Editar prompt ou base de conhecimento | editar `prompts/*.md`, depois `docker compose up -d --build agent` |
 
 - **Reinício automático:** todos os serviços têm `restart: unless-stopped` e o Docker arranca com o sistema. Voltam sozinhos depois de uma falha ou de um reboot.
-- **⚠️ Nunca use `docker compose down -v`.** O `-v` apaga os volumes: a sessão do WhatsApp (obriga a ler o QR outra vez) e os certificados HTTPS.
+- **⚠️ Evite `docker compose down -v`.** O `-v` apaga o volume dos certificados HTTPS, que têm de ser emitidos de novo. Os dados (`./data`) não são afectados.
 
-**Cópias de segurança diárias às 03:00** (CRM e conversas em SQLite, e o Postgres da Evolution).
+**Cópia de segurança diária às 03:00** (CRM e conversas em SQLite).
 
 Crie a pasta:
 
@@ -346,11 +319,10 @@ Abra o crontab:
 crontab -e
 ```
 
-Acrescente estas duas linhas:
+Acrescente esta linha:
 
 ```
 0 3 * * * cd ~/iato-whatsapp-agent && docker compose exec -T agent python -c "import sqlite3; s=sqlite3.connect('/app/data/iato_agent.db'); s.backup(sqlite3.connect('/app/data/backup.db'))" && cp data/backup.db ~/backups/iato_$(date +\%F).db && find ~/backups -mtime +14 -delete
-15 3 * * * cd ~/iato-whatsapp-agent && docker compose exec -T postgres pg_dump -U evolution evolution | gzip > ~/backups/evolution_$(date +\%F).sql.gz
 ```
 
 Copie as cópias para fora da VPS de vez em quando, por exemplo com `scp` para o seu computador.
@@ -363,7 +335,7 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 
 ## 13. Alternativa sem Docker (PM2)
 
-Use este caminho só com a **Cloud API da Meta**: a Evolution API precisa do Docker.
+Use este caminho se preferir não usar Docker.
 
 Instale o Python, o Node e o Caddy:
 
@@ -409,12 +381,13 @@ No `.env`, mude `DATABASE_PATH=./data/iato_agent.db` e `GOOGLE_SERVICE_ACCOUNT_F
 |---|---|---|
 | O `curl https://...` falha ou o certificado não é emitido | A porta 80/443 está fechada, ou o DNS ainda não aponta para a VPS | Reveja os passos 2, 4 e 5. Veja `docker compose logs caddy` |
 | `agent` em *restarting* com `PermissionError` | A pasta `data` pertence ao root | `sudo chown -R 1000:1000 data credentials` |
-| O QR expira antes de ler | O QR muda a cada ~40 s | Corra o script outra vez, ou use o código de emparelhamento |
-| O WhatsApp desliga-se sozinho | O telemóvel ficou muito tempo sem internet, ou a sessão foi terminada no telemóvel | `./scripts/evolution_qr.sh` |
+| O lead escreve e não recebe resposta | O webhook não está subscrito a **messages**, ou falta `WHATSAPP_APP_SECRET` (aparece `401` no log) | Reveja o passo 10 e veja `docker compose logs agent` |
+| `/health/whatsapp` devolve 503 | O token da Meta expirou, ou a qualidade do número está vermelha | Gere um token permanente (README, secção 3) e reveja as boas práticas (README, 3b) |
+| A equipa não recebe os alertas | O domínio não está verificado no Resend, ou `TEAM_ALERT_EMAILS` está vazio | Veja `docker compose logs agent` e procure `Resend` |
 | A Meta não valida o webhook | `WHATSAPP_VERIFY_TOKEN` diferente, ou o HTTPS ainda não está activo | Confirme `https://<DOMAIN>/health` e o token |
 | A instância Oracle desapareceu ou parou | Foi recuperada por inactividade (contas *Free Tier*) | Converta para *Pay As You Go* (passo 1) |
 
 ## 15. Alternativas gratuitas à Oracle
 
-- **Google Cloud e2-micro (Always Free):** 1 GB de RAM, só em regiões dos EUA (`us-west1`, `us-central1`, `us-east1`). Serve para o modo Cloud API, com swap. É apertado para a Evolution API. Os passos 4 a 12 são iguais, mas abre as portas em *VPC network → Firewall*.
+- **Google Cloud e2-micro (Always Free):** 1 GB de RAM, só em regiões dos EUA (`us-west1`, `us-central1`, `us-east1`). Chega para este projecto com swap. Os passos 4 a 12 são iguais, mas abre as portas em *VPC network → Firewall*.
 - Plataformas como Render ou Railway nos planos gratuitos adormecem o serviço ou limitam as horas. **Não servem para um agente 24/7.**

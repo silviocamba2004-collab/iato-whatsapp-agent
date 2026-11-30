@@ -11,16 +11,20 @@ from typing import Any
 os.environ.update({
     "WHATSAPP_PROVIDER": "console", "CALENDAR_PROVIDER": "local", "SHEETS_ENABLED": "false",
     "DATABASE_PATH": ":memory:", "DEBOUNCE_SECONDS": "0.05", "MEETING_BLOCKED_DATES": "",
-    "MEETING_MIN_NOTICE_HOURS": "0", "HANDOFF_NOTIFY_NUMBERS": "244900000000",
+    "MEETING_MIN_NOTICE_HOURS": "0", "EMAIL_PROVIDER": "console", "TEAM_ALERT_EMAILS": "equipa@iato.test",
+    "LLM_RETRY_DELAYS": "0.01,0.01,0.01", "REMINDERS_ENABLED": "false",
 })
 
 import pytest  # noqa: E402
 
-from app import agent, calendar_service, main  # noqa: E402
+import anthropic  # noqa: E402
+import httpx  # noqa: E402
+
+from app import agent, calendar_service, email_service, main, reminders  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import DB, set_db  # noqa: E402
 from app.whatsapp import (  # noqa: E402
-    ConsoleClient, IncomingMessage, parse_cloud_webhook, parse_evolution_webhook, set_whatsapp,
+    ConsoleClient, IncomingMessage, enviar_template_whatsapp, parse_cloud_webhook, set_whatsapp,
 )
 
 
@@ -68,6 +72,7 @@ def fresh():
     set_whatsapp(wa)
     calendar_service.set_calendar(calendar_service.LocalCalendar())
     main.debouncer.delay = 0.05
+    email_service.sent_console.clear()
     yield wa
 
 
@@ -135,6 +140,7 @@ async def test_fluxo_completo_agenda_e_crm(fresh):
             state["slot"] = slots[0]["inicio"]
             return tool("agendar_reuniao", {"inicio": state["slot"], "modalidade": "videochamada",
                                             "nome": "Carlos", "empresa": "Clínica Sorriso",
+                                            "email": "carlos@sorriso.test",
                                             "resumo_lead": "Clínica dentária; quer mais pacientes."}, "t3")
         if n == 7:
             r = last_tool_result(messages)
@@ -154,6 +160,10 @@ async def test_fluxo_completo_agenda_e_crm(fresh):
     hist = get_db().load_history("244933333333", 1)
     assert [m["role"] for m in hist] == ["user", "assistant", "user", "assistant", "user", "assistant",
                                           "user", "assistant"]
+    # confirmação ao cliente + aviso à equipa, por e-mail
+    destinos = [e["to"] for e in email_service.sent_console]
+    assert ["carlos@sorriso.test"] in destinos and ["equipa@iato.test"] in destinos
+    assert lead["email"] == "carlos@sorriso.test"
     # o mesmo horário já não pode ser marcado de novo
     ok, _ = await calendar_service.is_slot_bookable(datetime.fromisoformat(state["slot"]))
     assert not ok
@@ -183,7 +193,9 @@ async def test_transferencia_silencia_o_agente(fresh):
     agent.set_client(FakeClient(script))
     out = await agent.respond("244955555555", ["Isto é uma vergonha!"])
     assert out == ["A equipa da IATO responde-lhe em breve."]
-    assert any(num == "244900000000" and "URGENTE" in txt for num, txt in fresh.sent)
+    alerta = email_service.sent_console[-1]
+    assert alerta["to"] == ["equipa@iato.test"] and alerta["assunto"].startswith("[URGENTE]")
+    assert "Lead irritado." in alerta["texto"]
     # próxima mensagem: o agente não responde
     assert await agent.respond("244955555555", ["Alô?"]) == []
 
@@ -196,7 +208,7 @@ def test_slots_respeitam_regras():
                    for a, b in settings.meeting_hours)
 
 
-def test_parse_cloud_e_evolution():
+def test_parse_cloud():
     cloud = {"entry": [{"changes": [{"value": {
         "contacts": [{"wa_id": "244911", "profile": {"name": "Ana"}}],
         "messages": [{"from": "244911", "id": "A1", "type": "text", "text": {"body": "Olá"}},
@@ -205,10 +217,89 @@ def test_parse_cloud_e_evolution():
     assert msgs[0].texto == "Olá" and msgs[0].nome == "Ana"
     assert "áudio" in msgs[1].texto
 
-    evo = {"event": "messages.upsert", "data": {
-        "key": {"remoteJid": "244922@s.whatsapp.net", "fromMe": False, "id": "E1"},
-        "pushName": "Rui", "message": {"conversation": "Bom dia"}}}
-    m = parse_evolution_webhook(evo)[0]
-    assert (m.telefone, m.texto, m.nome) == ("244922", "Bom dia", "Rui")
-    evo["data"]["key"]["fromMe"] = True
-    assert parse_evolution_webhook(evo) == []
+    reaction = {"entry": [{"changes": [{"value": {"messages": [
+        {"from": "244911", "id": "A3", "type": "reaction", "reaction": {"emoji": "👍"}}]}}]}]}
+    assert parse_cloud_webhook(reaction) == []
+
+
+# ---------------------------------------------------------------- resiliência da API
+def _req():
+    return httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+def _erro_500():
+    return anthropic.InternalServerError("sobrecarga", response=httpx.Response(500, request=_req()), body=None)
+
+
+async def test_retry_recupera_depois_de_falhas(fresh):
+    falhas = {"n": 0}
+
+    def script(messages):
+        if falhas["n"] < 2:
+            falhas["n"] += 1
+            raise anthropic.APIConnectionError(request=_req())
+        return text("Olá. O que vende e a quem?")
+
+    agent.set_client(FakeClient(script))
+    out = await agent.respond("244966666666", ["Olá"])
+    assert out == ["Olá. O que vende e a quem?"]
+    assert email_service.sent_console == []  # não houve transferência
+
+
+async def test_retry_esgotado_transfere(fresh):
+    calls = []
+
+    def script(messages):
+        calls.append(1)
+        raise _erro_500()
+
+    agent.set_client(FakeClient(script))
+    out = await agent.respond("244977777777", ["Olá"])
+    assert len(calls) == 4  # chamada original + 3 novas tentativas (1 s, 2 s, 4 s)
+    assert out == [agent.FALLBACK_TECNICO]
+    assert "agente_bloqueado" in email_service.sent_console[-1]["assunto"]
+
+
+async def test_erro_400_nao_repete(fresh):
+    calls = []
+
+    def script(messages):
+        calls.append(1)
+        raise anthropic.BadRequestError("schema", response=httpx.Response(400, request=_req()), body=None)
+
+    agent.set_client(FakeClient(script))
+    await agent.respond("244988888888", ["Olá"])
+    assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- lembretes, opt-out, modelos
+async def test_lembrete_envia_so_o_mais_proximo_uma_vez(fresh):
+    from app.db import get_db
+    inicio = datetime.now(settings.tz) + timedelta(minutes=50)
+    get_db().upsert_lead("244911112222", {
+        "nome": "Rita", "email": "rita@test.ao", "reuniao_inicio": inicio.isoformat(),
+        "reuniao_modalidade": "videochamada", "reuniao_local": "https://meet.google.com/abc", "lembretes_enviados": [],
+    })
+    assert await reminders.check_once() == 1
+    assert await reminders.check_once() == 0  # não repete
+    msg = email_service.sent_console[-1]
+    assert msg["to"] == ["rita@test.ao"] and "dentro de 1 hora" in msg["texto"]
+    assert "meet.google.com/abc" in msg["texto"]
+
+
+async def test_opt_out_silencia_e_retoma(fresh):
+    calls = []
+    agent.set_client(FakeClient(lambda m: calls.append(1) or text("Olá de novo.")))
+    await main.handle_incoming(IncomingMessage("244922223333", "PARAR", "o1"))
+    assert fresh.sent[-1][1] == main.MSG_OPT_OUT
+    await main.handle_incoming(IncomingMessage("244922223333", "Olá, afinal quero saber mais", "o2"))
+    await asyncio.sleep(0.1)
+    await main.debouncer.drain()
+    assert calls == [1]
+
+
+async def test_enviar_template_whatsapp(fresh):
+    ok = await enviar_template_whatsapp("244933334444", "lembrete_reuniao", ["Rita", "terça\nàs 10:00"])
+    assert ok and fresh.sent[-1] == ("244933334444", "[modelo lembrete_reuniao/pt_PT] Rita | terça\nàs 10:00")
+    from app.whatsapp import template_param
+    assert template_param("linha1\nlinha2\t    x") == "linha1 · linha2 ·   x"

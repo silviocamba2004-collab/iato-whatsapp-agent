@@ -54,21 +54,25 @@ class Settings:
     wa_verify_token: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     wa_app_secret: str = os.getenv("WHATSAPP_APP_SECRET", "")
     wa_api_version: str = os.getenv("WHATSAPP_API_VERSION", "v21.0")
-    evolution_url: str = os.getenv("EVOLUTION_API_URL", "http://localhost:8080").rstrip("/")
-    evolution_api_key: str = os.getenv("EVOLUTION_API_KEY", "")
-    evolution_instance: str = os.getenv("EVOLUTION_INSTANCE", "iato")
-    evolution_webhook_token: str = os.getenv("EVOLUTION_WEBHOOK_TOKEN", "")
+    wa_template_lang: str = os.getenv("WHATSAPP_TEMPLATE_LANG", "pt_PT")
     debounce_seconds: float = float(os.getenv("DEBOUNCE_SECONDS", "8") or 8)
 
     llm_model: str = os.getenv("LLM_MODEL", "claude-opus-5-5")
     llm_effort: str = os.getenv("LLM_EFFORT", "low")
     llm_max_tokens: int = _int("LLM_MAX_TOKENS", 4000)
     llm_refusal_fallback: bool = _bool("LLM_REFUSAL_FALLBACK", True)
+    # Esperas entre novas tentativas quando a API falha (segundos)
+    llm_retry_delays: list[float] = field(
+        default_factory=lambda: [float(x) for x in _list("LLM_RETRY_DELAYS")] or [1.0, 2.0, 4.0]
+    )
 
     calendar_provider: str = os.getenv("CALENDAR_PROVIDER", "local").lower()
     google_sa_file: str = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "./credentials/google-service-account.json")
     google_calendar_id: str = os.getenv("GOOGLE_CALENDAR_ID", "")
     google_busy_calendar_ids: list[str] = field(default_factory=lambda: _list("GOOGLE_BUSY_CALENDAR_IDS"))
+    # Só com Google Workspace + delegação de domínio: e-mail do utilizador a representar
+    # (permite convidar o cliente e criar link do Google Meet)
+    google_impersonate_user: str = os.getenv("GOOGLE_IMPERSONATE_USER", "")
 
     meeting_duration_min: int = _int("MEETING_DURATION_MIN", 30)
     meeting_buffer_min: int = _int("MEETING_BUFFER_MIN", 15)
@@ -91,7 +95,20 @@ class Settings:
     sheets_spreadsheet_id: str = os.getenv("SHEETS_SPREADSHEET_ID", "")
     sheets_tab_name: str = os.getenv("SHEETS_TAB_NAME", "Leads")
 
-    handoff_notify_numbers: list[str] = field(default_factory=lambda: _list("HANDOFF_NOTIFY_NUMBERS"))
+    # E-mail: alertas à equipa, confirmações e lembretes ao cliente
+    email_provider: str = os.getenv("EMAIL_PROVIDER", "console").lower()  # resend | smtp | console
+    email_from: str = os.getenv("EMAIL_FROM", "")
+    resend_api_key: str = os.getenv("RESEND_API_KEY", "")
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = _int("SMTP_PORT", 587)
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "")
+    smtp_starttls: bool = _bool("SMTP_STARTTLS", True)
+    team_alert_emails: list[str] = field(default_factory=lambda: _list("TEAM_ALERT_EMAILS"))
+    reminders_enabled: bool = _bool("REMINDERS_ENABLED", True)
+    reminder_hours: list[float] = field(
+        default_factory=lambda: [float(x) for x in _list("REMINDER_HOURS")] or [24.0, 1.0]
+    )
     human_hours: str = os.getenv("HUMAN_HOURS", "segunda a sexta, das 8h às 17h")
 
     session_reset_days: int = _int("SESSION_RESET_DAYS", 30)

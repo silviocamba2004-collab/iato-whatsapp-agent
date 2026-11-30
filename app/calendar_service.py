@@ -27,16 +27,17 @@ def label(dt: datetime) -> str:
 class CalendarBackend(Protocol):
     async def busy(self, start: datetime, end: datetime) -> list[Interval]: ...
     async def create_event(self, start: datetime, end: datetime, titulo: str, descricao: str,
-                           local: str | None) -> dict: ...
+                           local: str | None, convidado: str | None = None,
+                           criar_meet: bool = False) -> dict: ...
 
 
 class LocalCalendar:
     async def busy(self, start: datetime, end: datetime) -> list[Interval]:
         return get_db().local_events_between(start, end)
 
-    async def create_event(self, start, end, titulo, descricao, local):
+    async def create_event(self, start, end, titulo, descricao, local, convidado=None, criar_meet=False):
         event_id = get_db().add_local_event(start, end, titulo, descricao)
-        return {"id": event_id, "link": None}
+        return {"id": event_id, "link": None, "meet_link": None, "convite_enviado": False}
 
 
 class GoogleCalendar:
@@ -47,6 +48,11 @@ class GoogleCalendar:
         from googleapiclient.discovery import build
 
         creds = service_account.Credentials.from_service_account_file(settings.google_sa_file, scopes=self.SCOPES)
+        # Com delegação de domínio (Google Workspace) a conta de serviço age como um utilizador real:
+        # pode convidar o cliente e criar o link do Google Meet. Sem ela, a Google bloqueia convidados.
+        self.can_invite = bool(settings.google_impersonate_user)
+        if self.can_invite:
+            creds = creds.with_subject(settings.google_impersonate_user)
         self.svc = build("calendar", "v3", credentials=creds, cache_discovery=False)
 
     async def busy(self, start: datetime, end: datetime) -> list[Interval]:
@@ -66,20 +72,37 @@ class GoogleCalendar:
                 out.append((datetime.fromisoformat(b["start"]), datetime.fromisoformat(b["end"])))
         return out
 
-    async def create_event(self, start, end, titulo, descricao, local):
-        body = {
+    async def create_event(self, start, end, titulo, descricao, local, convidado=None, criar_meet=False):
+        body: dict = {
             "summary": titulo,
             "description": descricao,
             "start": {"dateTime": start.isoformat(), "timeZone": settings.timezone},
             "end": {"dateTime": end.isoformat(), "timeZone": settings.timezone},
-            "reminders": {"useDefault": True},
+            # Lembretes nativos para os CEOs (donos da agenda): e-mail 24 h antes e aviso 1 h antes.
+            # Os lembretes ao cliente são enviados pelo agente (app/reminders.py).
+            "reminders": {"useDefault": False, "overrides": [
+                {"method": "email", "minutes": 24 * 60},
+                {"method": "popup", "minutes": 60},
+            ]},
         }
         if local:
             body["location"] = local
-        ev = await asyncio.to_thread(
-            lambda: self.svc.events().insert(calendarId=settings.google_calendar_id, body=body).execute()
-        )
-        return {"id": ev.get("id"), "link": ev.get("htmlLink")}
+        convite = bool(convidado and self.can_invite)
+        if convite:
+            body["attendees"] = [{"email": convidado}]
+        meet = criar_meet and self.can_invite
+        if meet:
+            body["conferenceData"] = {"createRequest": {
+                "requestId": f"iato-{int(start.timestamp())}",
+                "conferenceSolutionKey": {"type": "hangoutsMeet"},
+            }}
+        ev = await asyncio.to_thread(lambda: self.svc.events().insert(
+            calendarId=settings.google_calendar_id, body=body,
+            sendUpdates="all" if convite else "none",
+            conferenceDataVersion=1 if meet else 0,
+        ).execute())
+        return {"id": ev.get("id"), "link": ev.get("htmlLink"), "meet_link": ev.get("hangoutLink"),
+                "convite_enviado": convite}
 
 
 _backend: CalendarBackend | None = None

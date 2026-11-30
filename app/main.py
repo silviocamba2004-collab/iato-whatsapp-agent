@@ -1,6 +1,7 @@
 """Servidor FastAPI: webhooks de WhatsApp, debounce e endpoints de administração."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -10,13 +11,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import agent
+from . import agent, reminders
 from .config import settings
 from .db import get_db
 from .debounce import Debouncer
 from .whatsapp import (
-    IncomingMessage, get_whatsapp, parse_cloud_webhook, parse_evolution_webhook, verify_cloud_signature,
-    whatsapp_status,
+    IncomingMessage, WhatsAppError, get_whatsapp, parse_cloud_webhook, verify_cloud_signature, whatsapp_status,
 )
 
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -30,9 +30,25 @@ async def process_batch(telefone: str, msgs: list[IncomingMessage]) -> None:
     wa = get_whatsapp()
     db = get_db()
     for r in respostas:
-        await wa.send_text(telefone, r)
+        try:
+            await wa.send_text(telefone, r)
+        except WhatsAppError as e:
+            log.error("Não foi possível enviar a %s: %s", telefone, e)
+            db.log(telefone, "saida", "sistema", f"[FALHA DE ENVIO] {e.message}: {r}")
+            break
         db.log(telefone, "saida", "agente", r)
     db.touch(telefone)
+
+
+# Pedidos para não receber mais mensagens (respeitá-los protege a qualidade do número)
+OPT_OUT = {"parar", "pare", "stop", "sair", "nao quero mais mensagens", "remover"}
+MSG_OPT_OUT = "Combinado. Não voltamos a escrever-lhe. Se mudar de ideias, basta enviar «Olá»."
+
+
+def _normalizar(texto: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", texto.lower().strip(" .!?"))
+    return "".join(c for c in t if not unicodedata.combining(c))
 
 
 debouncer: Debouncer[IncomingMessage] = Debouncer(settings.debounce_seconds, process_batch)
@@ -44,7 +60,14 @@ async def handle_incoming(msg: IncomingMessage) -> None:
         return  # webhook repetido
     conv = db.get_conversation(msg.telefone)
     db.touch(msg.telefone)
-    if conv["modo"] == "humano":
+    if _normalizar(msg.texto) in OPT_OUT:
+        db.set_mode(msg.telefone, "optout")
+        await get_whatsapp().send_text(msg.telefone, MSG_OPT_OUT)
+        db.log(msg.telefone, "saida", "sistema", MSG_OPT_OUT)
+        return
+    if conv["modo"] == "optout":  # voltou a escrever: retoma a conversa
+        db.set_mode(msg.telefone, "agente")
+    elif conv["modo"] == "humano":
         log.info("Conversa %s está com a equipa; assistente em silêncio.", msg.telefone)
         return
     if msg.wa_id:
@@ -57,7 +80,9 @@ async def lifespan(app: FastAPI):
     get_db()
     log.info("IATO agente pronto · whatsapp=%s · agenda=%s · modelo=%s",
              settings.whatsapp_provider, settings.calendar_provider, settings.llm_model)
+    tarefa_lembretes = asyncio.create_task(reminders.run_forever())
     yield
+    tarefa_lembretes.cancel()
     await debouncer.drain()
 
 
@@ -79,7 +104,7 @@ async def health() -> JSONResponse:
 
 @app.get("/health/whatsapp")
 async def health_whatsapp() -> JSONResponse:
-    """200 se o número de WhatsApp está ligado; 503 se caiu (ex.: sessão da Evolution desligada)."""
+    """200 se o número está activo na Meta e com qualidade não vermelha; 503 caso contrário."""
     try:
         estado = await whatsapp_status()
     except Exception as e:
@@ -107,16 +132,6 @@ async def cloud_webhook(request: Request, x_hub_signature_256: str | None = Head
     for m in parse_cloud_webhook(json.loads(body or b"{}")):
         await handle_incoming(m)
     return {"ok": True}  # responder rápido; a Meta repete webhooks lentos
-
-
-# ---------------------------------------------------------------- Evolution API
-@app.post("/webhook/evolution")
-async def evolution_webhook(request: Request, token: str = Query("")):
-    if settings.evolution_webhook_token and token != settings.evolution_webhook_token:
-        raise HTTPException(401, "Token inválido")
-    for m in parse_evolution_webhook(await request.json()):
-        await handle_incoming(m)
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------- administração
@@ -161,7 +176,13 @@ async def admin_enviar(telefone: str, body: Texto):
     """Envia uma mensagem como equipa (e põe a conversa em modo humano)."""
     db = get_db()
     db.set_mode(telefone, "humano")
-    await get_whatsapp().send_text(telefone, body.texto)
+    try:
+        await get_whatsapp().send_text(telefone, body.texto)
+    except WhatsAppError as e:
+        if e.fora_da_janela:
+            raise HTTPException(409, "Passaram mais de 24 h desde a última mensagem do lead. "
+                                     "A Meta só permite escrever-lhe com um modelo aprovado.")
+        raise HTTPException(502, f"A Meta recusou o envio: {e.message}")
     db.log(telefone, "saida", "humano", body.texto)
     return {"ok": True}
 

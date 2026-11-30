@@ -1,7 +1,38 @@
+# --- Segredos: nunca vão para o Git ---
 .env
+.env.*
+!.env.example
+credentials/
+*.pem
+*.key
+*.p12
+*service-account*.json
+*credentials*.json
+secrets/
+
+# --- Bases de dados e dados locais (contêm conversas e dados de leads) ---
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+logs/
+*.log
+
+# --- Python / ferramentas ---
 .venv/
+venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-data/
-credentials/
+.mypy_cache/
+.ruff_cache/
+
+# --- Sistema / editores ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

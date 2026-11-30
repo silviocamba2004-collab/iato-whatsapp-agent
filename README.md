@@ -27,13 +27,16 @@ iato-whatsapp-agent/
 │   ├── calendar_service.py  # horários livres e marcação (Google ou local)
 │   ├── db.py                # SQLite: memória, leads, transcrição, transferências
 │   ├── sheets.py            # sincronização opcional com Google Sheets
-│   ├── whatsapp.py          # Cloud API (Meta), Evolution API, consola
+│   ├── whatsapp.py          # WhatsApp Cloud API oficial (Meta) + enviar_template_whatsapp
+│   ├── email_service.py     # e-mail (Resend ou SMTP): alertas, confirmações, lembretes
+│   ├── reminders.py         # lembretes ao cliente 24 h e 1 h antes
 │   ├── debounce.py          # agrupamento de mensagens por número
 │   └── config.py            # leitura do .env
 ├── prompts/
 │   ├── system_prompt.md     # identidade, voz e regras do agente
 │   └── base_conhecimento.md # ÚNICA fonte de factos sobre a IATO (editar aqui)
 ├── scripts/simular.py       # conversar com o agente no terminal
+├── scripts/testar_ferramentas.py  # teste real das 4 ferramentas com o Claude
 ├── tests/test_agent.py      # testes com Claude simulado (não gastam API)
 ├── .env.example
 ├── requirements.txt      # produção
@@ -46,7 +49,8 @@ iato-whatsapp-agent/
 
 | Peça | Escolha | Porquê |
 |---|---|---|
-| WhatsApp | **WhatsApp Cloud API** (Meta) | É oficial, não há risco de bloqueio do número e tem modelos de mensagem aprovados. A **Evolution API** também é suportada (`WHATSAPP_PROVIDER=evolution`): é mais rápida para testar, mas não é oficial e o número pode ser bloqueado. |
+| WhatsApp | **WhatsApp Cloud API** (Meta), a API oficial | É a única forma autorizada de automatizar um número de WhatsApp. Não há risco de bloqueio por usar automação, e há modelos aprovados para escrever fora das 24 h. |
+| E-mail | **Resend** (ou qualquer SMTP) | Alertas à equipa e lembretes ao cliente sem depender da janela de 24 h do WhatsApp. |
 | LLM | **Anthropic Claude** (`claude-opus-5-5`) | Chamada de ferramentas fiável e bom português. Se o modelo recusar um pedido, o fallback automático do servidor entra em acção. Para reduzir custos, use `LLM_MODEL=claude-sonnet-5-5`. |
 | Agenda | **Google Calendar** (conta de serviço) | Consulta a ocupação das agendas dos CEOs e cria o evento com o resumo do lead. |
 | CRM | **SQLite** + **Google Sheets** (opcional) | O SQLite guarda a memória e os leads sem configurar nada. A folha serve para a equipa ver o pipeline. |
@@ -58,7 +62,10 @@ iato-whatsapp-agent/
 - **Mensagens repetidas da Meta:** cada mensagem tem um id. Se a Meta enviar a mesma mensagem duas vezes, a segunda é ignorada.
 - **Preços:** o prompt proíbe valores, e há ainda uma rede de segurança no código. Se uma resposta trouxer Kz, kwanzas, USD, $ ou €, não é enviada. No lugar dela segue o convite para o diagnóstico, e o caso fica registado no log.
 - **Marcações:** o agente só pode propor horários devolvidos pela agenda. Antes de marcar, volta a confirmar que o horário está livre. As regras de dias, horas, antecedência, feriados e intervalo entre reuniões estão no `.env`.
-- **Transferência para a equipa:** a conversa passa para modo `humano` e o agente fica calado. Os números em `HANDOFF_NOTIFY_NUMBERS` recebem um alerta com o resumo. Também há transferência automática quando a API falha ou o modelo recusa responder.
+- **Transferência para a equipa:** a conversa passa para modo `humano` e o agente fica calado. A equipa recebe um **e-mail** (`TEAM_ALERT_EMAILS`) com o resumo, as últimas mensagens e um link `wa.me`. Também há transferência automática quando o modelo recusa responder, ou quando a API do Claude falha depois das novas tentativas.
+- **Falhas da API do Claude:** antes de desistir, o agente tenta de novo 3 vezes, esperando 1 s, 2 s e 4 s (`LLM_RETRY_DELAYS`). Só falhas temporárias (rede, sobrecarga, limite de taxa, erros 5xx) são repetidas. Se todas falharem, a conversa passa para a equipa.
+- **Reuniões:** ao marcar, o agente pede o e-mail do cliente. O cliente recebe a confirmação por e-mail e lembretes **24 h e 1 h antes** (`REMINDER_HOURS`). A equipa recebe um e-mail por cada marcação. O evento no Google Calendar tem lembretes nativos para os CEOs. Com Google Workspace e delegação de domínio, o cliente também é convidado para o evento e é criado um link do Google Meet.
+- **Pedidos para não receber mensagens:** quem escrever «parar» ou «stop» deixa de receber mensagens. Se voltar a escrever, a conversa retoma.
 - **Áudios e imagens:** o agente pede com simpatia que a pessoa escreva, porque por agora só lê texto.
 
 ---
@@ -99,13 +106,14 @@ cp .env.example .env
 3. Em **Settings → API Keys**, clique em **Create Key** e copie a chave (começa por `sk-ant-`).
 4. No `.env`, escreva `ANTHROPIC_API_KEY=sk-ant-...`.
 
-### 3. WhatsApp: opção A, Cloud API da Meta (recomendada)
+### 3. WhatsApp Cloud API (Meta)
 
 1. Vá a **https://developers.facebook.com**, entre em **My Apps → Create App** e escolha o tipo **Business**.
 2. Na app, adicione o produto **WhatsApp**. Fica ligado a uma conta WhatsApp Business.
 3. Em **WhatsApp → API Setup**:
    - Copie o **Phone number ID** para `WHATSAPP_PHONE_NUMBER_ID`.
-   - Adicione o número real da IATO em **Add phone number**. Esse número deixa de poder ser usado na app normal do WhatsApp Business.
+   - Para testar, a Meta dá um **número de teste** gratuito que pode enviar mensagens até 5 números que registar.
+   - Para produção, adicione o número real da IATO em **Add phone number**. Esse número não pode estar activo na app do WhatsApp: se estiver, apague primeiro a conta nessa app (*Definições → Conta → Apagar conta*). Também não pode ser usado em simultâneo na app normal do WhatsApp Business.
 4. **Token permanente** (o token temporário desta página expira em 24 h):
    1. Vá a **https://business.facebook.com → Definições → Utilizadores do sistema**.
    2. Crie um utilizador do tipo *Admin*.
@@ -121,19 +129,35 @@ cp .env.example .env
    4. Em **Webhook fields**, subscreva **messages**.
 8. No `.env`, escreva `WHATSAPP_PROVIDER=cloud`.
 
-### 3. WhatsApp: opção B, Evolution API (testes rápidos, não oficial)
+### 3b. Boas práticas para proteger o número
 
-1. Instale a Evolution API seguindo **https://doc.evolution-api.com**. Normalmente usa-se Docker, com uma `AUTHENTICATION_API_KEY` à sua escolha.
-2. Crie uma instância chamada `iato` e leia o QR code com o telemóvel do número.
-3. Configure o webhook da instância:
-   - URL: `https://<o-seu-dominio>/webhook/evolution?token=<EVOLUTION_WEBHOOK_TOKEN>`
-   - Evento: `MESSAGES_UPSERT`
-4. Preencha no `.env`:
-   - `WHATSAPP_PROVIDER=evolution`
-   - `EVOLUTION_API_URL`
-   - `EVOLUTION_API_KEY`
-   - `EVOLUTION_INSTANCE`
-   - `EVOLUTION_WEBHOOK_TOKEN`
+A Cloud API é autorizada, mas a Meta acompanha a **qualidade** de cada número. Muitos bloqueios ou denúncias de utilizadores levam a limites de envio ou à suspensão do número. Para manter a qualidade alta:
+
+1. **Verifique a empresa** em *Business Settings → Security Center → Start verification*, e peça a aprovação do **nome de apresentação** (*display name*).
+2. Active a **verificação em dois passos** (PIN) do número em *WhatsApp Manager → Phone numbers*.
+3. O agente **só responde a quem escreve primeiro**. Não use o número para envios em massa nem para listas compradas.
+4. Fora da janela de 24 h, use apenas **modelos aprovados**, com `enviar_template_whatsapp(telefone, nome_template, variaveis)`. Envie só a quem pediu ou espera a mensagem, como os lembretes de uma reunião marcada.
+5. Respeite quem escreve «parar». O agente já o faz automaticamente.
+6. Acompanhe a qualidade em *WhatsApp Manager → Insights*. O endpoint `/health/whatsapp` devolve 503 se a qualidade ficar **vermelha**, e o UptimeRobot avisa.
+
+**Modelos sugeridos para submeter na Meta** (*WhatsApp Manager → Message templates*, categoria **Utility**, língua **Portuguese (POR)**, `pt_PT`):
+
+| Nome | Corpo | Uso |
+|---|---|---|
+| `lembrete_reuniao` | `Olá, {{1}}. Lembramos a sua conversa de diagnóstico com a IATO: {{2}}. {{3}}` | Lembrete automático. Para o activar, ponha `WHATSAPP_TEMPLATE_LEMBRETE=lembrete_reuniao` no `.env` |
+| `seguimento_conversa` | `Olá, {{1}}. Ficou alguma dúvida sobre {{2}}? Se quiser, marcamos uma conversa de 30 minutos.` | Seguimento manual, com `enviar_template_whatsapp` |
+
+### 3c. E-mail (Resend)
+
+1. Crie conta em **https://resend.com**.
+2. Em **Domains → Add domain**, adicione o domínio da IATO (por exemplo `iato.ao`). Crie no DNS os registos que o Resend indicar e espere pela verificação.
+3. Em **API Keys → Create API key** (permissão *Sending access*), copie a chave para `RESEND_API_KEY`.
+4. No `.env`, preencha:
+   - `EMAIL_PROVIDER=resend`
+   - `EMAIL_FROM=IATO <agente@iato.ao>`, com um endereço do domínio verificado
+   - `TEAM_ALERT_EMAILS=`, com o e-mail da equipa (vários separados por vírgula)
+
+**Alternativa SMTP** (Gmail ou Google Workspace, Zoho, Outlook...): escreva `EMAIL_PROVIDER=smtp` e preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` e `SMTP_PASSWORD`. No Gmail, use uma *palavra-passe de aplicação* (*Conta Google → Segurança → Palavras-passe de aplicações*), não a palavra-passe normal.
 
 ### 4. Google Calendar
 
@@ -150,7 +174,13 @@ cp .env.example .env
    - `GOOGLE_BUSY_CALENDAR_IDS`: as agendas a consultar, separadas por vírgula.
 8. Ajuste as regras em `MEETING_*`: dias, horas, feriados, link de videochamada e morada.
 
-A conta de serviço não envia convites aos leads. Os dados do lead ficam na descrição do evento e a confirmação segue pelo WhatsApp.
+**Convites ao cliente e link do Google Meet:** sem configuração extra, a Google não deixa uma conta de serviço convidar pessoas. Nesse caso, os dados do lead ficam na descrição do evento, e a confirmação e os lembretes seguem por e-mail pelo agente.
+
+Com **Google Workspace**, pode activar a delegação de domínio:
+1. Em *admin.google.com → Segurança → Controlos de acesso e dados → Controlos da API → Delegação em todo o domínio*, adicione o *Client ID* da conta de serviço com o âmbito `https://www.googleapis.com/auth/calendar`.
+2. No `.env`, escreva `GOOGLE_IMPERSONATE_USER=` com o e-mail de um CEO.
+
+A partir daí o cliente recebe o convite oficial do Google Calendar, e cada videochamada tem um link do Meet criado automaticamente.
 
 Para testar sem Google, use `CALENDAR_PROVIDER=local`. As marcações ficam numa agenda simulada no SQLite.
 
@@ -166,7 +196,7 @@ O cabeçalho é criado automaticamente. Cada lead ocupa uma linha, identificada 
 ### 6. Restantes variáveis
 
 - `ADMIN_TOKEN`: um texto longo e aleatório. Gere-o com `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
-- `HANDOFF_NOTIFY_NUMBERS`: os números da equipa que recebem os alertas, em formato internacional sem `+`, por exemplo `2449XXXXXXXX`.
+- `TEAM_ALERT_EMAILS`: os e-mails da equipa que recebem os alertas (ver 3c).
 - `HUMAN_HOURS`: o horário da equipa, que o agente indica ao lead quando transfere.
 
 ### 7. Correr o servidor
@@ -175,7 +205,7 @@ O cabeçalho é criado automaticamente. Cada lead ocupa uma linha, identificada 
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Noutro terminal, abra um URL público para a Meta ou a Evolution API conseguirem chegar ao servidor:
+Noutro terminal, abra um URL público para a Meta conseguir chegar ao servidor:
 
 ```bash
 ngrok http 8000
@@ -200,6 +230,14 @@ python -m scripts.simular
 ```
 
 Dentro da simulação há três comandos: `/lead` mostra o registo no CRM, `/reset` apaga a conversa e `/sair` termina.
+
+**Teste real das ferramentas** (obrigatório antes do deploy; gasta alguns cêntimos):
+
+```bash
+python -m scripts.testar_ferramentas
+```
+
+O script confirma que a API aceita os schemas das ferramentas e corre quatro cenários: pedido de preço (sem valores), consulta de agenda, marcação de reunião e escalonamento humano. No fim mostra ✓ ou ✗ para cada um. Não usa o WhatsApp, o Google nem o e-mail reais.
 
 ---
 
@@ -230,8 +268,7 @@ curl -X POST http://localhost:8000/admin/conversas/2449XXXXXXXX/devolver -H "Aut
 
 ## Limitações conhecidas e próximos passos
 
-1. **Janela de 24 h (Cloud API):** só se pode escrever livremente até 24 h depois da última mensagem do lead. O lembrete na véspera da reunião e os seguimentos precisam de **modelos aprovados pela Meta**. Ainda não estão implementados.
-2. **Alertas à equipa:** pela Cloud API, o alerta só chega se a pessoa da equipa tiver escrito ao número da IATO nas últimas 24 h. Em alternativa, use um modelo aprovado, ou troque por e-mail ou Slack em `transferir_para_humano` (`app/tools.py`).
-3. **Áudio:** não é transcrito. Pode juntar-se uma transcrição (Whisper ou outra) em `parse_*_webhook`.
-4. **Falha da API do Claude:** um erro transitório também passa a conversa para a equipa. É a opção mais segura, mas pode gerar alertas a mais quando há falhas na API.
-5. **Escala:** o agrupamento é feito em memória num só processo. Para vários processos, troque por Redis.
+1. **Modelos da Meta:** a função `enviar_template_whatsapp` já existe, mas os modelos têm de ser aprovados na Meta antes de serem usados (ver 3b). Até lá, os lembretes seguem só por e-mail.
+2. **Áudio:** não é transcrito. Pode juntar-se uma transcrição (Whisper ou outra) em `parse_cloud_webhook`.
+3. **Remarcações e cancelamentos:** passam para a equipa. O agente não altera eventos já marcados.
+4. **Escala:** o agrupamento é feito em memória num só processo. Para vários processos, troque por Redis.
