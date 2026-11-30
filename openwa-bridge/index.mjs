@@ -120,8 +120,22 @@ if (cfg.chromePath) options.executablePath = cfg.chromePath;
 console.log("A abrir o WhatsApp Web… leia o QR code em: WhatsApp → Dispositivos ligados → Ligar dispositivo");
 try {
   // Import dinâmico: assim também apanhamos erros ao carregar o openWA (ex.: falta do zstd)
-  const { create } = await import("@open-wa/wa-automate");
-  client = await create(options);
+  const wa = await import("@open-wa/wa-automate");
+  // Opcional: grava o texto do QR num ficheiro (para gerar uma imagem e ler noutro ecrã)
+  if (env.OPENWA_QR_FILE) {
+    const { writeFileSync } = await import("node:fs");
+    const base = wa.getCliOutputSink();
+    wa.setCliOutputSink({
+      ...base,
+      write: (e) => base.write(e),
+      status: (u) => base.status(u),
+      qr: (p) => {
+        base.qr(p);
+        writeFileSync(env.OPENWA_QR_FILE, p.qr);
+      },
+    });
+  }
+  client = await wa.create(options);
 } catch (e) {
   const msg = String(e?.message || e);
   console.error(`\n✗ Não foi possível abrir o WhatsApp Web: ${msg}`);
