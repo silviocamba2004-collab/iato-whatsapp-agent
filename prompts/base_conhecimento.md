@@ -53,6 +53,7 @@
 
 - Localização: Luanda, Angola.
 - Reuniões: presenciais mediante agendamento, ou online por Google Meet.
+- WhatsApp oficial da IATO: +244 927 032 359 (é este número; o assistente responde por ele)
 - Instagram oficial: @iato.ao
 - Site oficial: https://iato-961v98-preview.freebuff.site/
 - Horário da equipa: é devolvido pela ferramenta de transferência.

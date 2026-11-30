@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -181,8 +180,8 @@ async def admin_enviar(telefone: str, body: Texto):
     except WhatsAppError as e:
         if e.fora_da_janela:
             raise HTTPException(409, "Passaram mais de 24 h desde a última mensagem do lead. "
-                                     "A Meta só permite escrever-lhe com um modelo aprovado.")
-        raise HTTPException(502, f"A Meta recusou o envio: {e.message}")
+                                     "A Meta só permite escrever-lhe com um modelo aprovado.") from e
+        raise HTTPException(502, f"A Meta recusou o envio: {e.message}") from e
     db.log(telefone, "saida", "humano", body.texto)
     return {"ok": True}
 

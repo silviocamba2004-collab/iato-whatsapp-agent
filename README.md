@@ -113,7 +113,7 @@ cp .env.example .env
 3. Em **WhatsApp → API Setup**:
    - Copie o **Phone number ID** para `WHATSAPP_PHONE_NUMBER_ID`.
    - Para testar, a Meta dá um **número de teste** gratuito que pode enviar mensagens até 5 números que registar.
-   - Para produção, adicione o número real da IATO em **Add phone number**. Esse número não pode estar activo na app do WhatsApp: se estiver, apague primeiro a conta nessa app (*Definições → Conta → Apagar conta*). Também não pode ser usado em simultâneo na app normal do WhatsApp Business.
+   - Para produção, adicione o número oficial da IATO, **+244 927 032 359** (`WHATSAPP_BUSINESS_NUMBER=244927032359`), em **Add phone number**. Esse número não pode estar activo na app do WhatsApp: se estiver, apague primeiro a conta nessa app (*Definições → Conta → Apagar conta*). Também não pode ser usado em simultâneo na app normal do WhatsApp Business.
 4. **Token permanente** (o token temporário desta página expira em 24 h):
    1. Vá a **https://business.facebook.com → Definições → Utilizadores do sistema**.
    2. Crie um utilizador do tipo *Admin*.
@@ -254,6 +254,105 @@ python -m scripts.testar_ferramentas
 O script confirma que a API aceita os schemas das ferramentas e corre quatro cenários: pedido de preço (sem valores), consulta de agenda, marcação de reunião e escalonamento humano. No fim mostra ✓ ou ✗ para cada um. Não usa o WhatsApp, o Google nem o e-mail reais.
 
 ---
+
+## Testar a conversa agora
+
+### 1. Chat no terminal (o mais rápido)
+
+1. Copie o exemplo de configuração:
+
+```bash
+cp .env.example .env
+```
+
+2. Abra o `.env` e preencha `ANTHROPIC_API_KEY=sk-ant-...`. Só a chave é obrigatória para o chat.
+
+3. Inicie o chat com o seu número de teste:
+
+```bash
+python -m scripts.chat_teste --numero 2449XXXXXXXX --nome "O Seu Nome" --novo
+```
+
+Escreva como se fosse um cliente no WhatsApp. Por baixo de cada resposta, o chat mostra:
+- 🔧 cada ferramenta que o agente chama (agenda, marcação, CRM, transferência) e o resultado;
+- ✉ cada e-mail que seria enviado (confirmação ao cliente, aviso de reunião, alerta à equipa);
+- ⏸ quando a conversa passa para a equipa.
+
+Para testar o agrupamento, envie várias mensagens de uma vez com `||`, por exemplo `Olá || tenho uma clínica || em Talatona`.
+
+Comandos dentro do chat: `/lead`, `/agenda`, `/emails`, `/equipa <texto>`, `/devolver [nota]`, `/novo` e `/sair`.
+
+Por omissão nada sai para fora: o WhatsApp, a agenda e o e-mail são simulados, e os dados ficam em `data/chat_teste.db`.
+- Com `--agenda-google`, usa a agenda real e cria eventos.
+- Com `--emails-reais`, envia e-mails a sério.
+
+**Guião sugerido** (cobre todo o fluxo):
+
+| Teste | Escreva | O que deve acontecer |
+|---|---|---|
+| Preço | `Quanto custa gerir o meu Instagram?` e depois `Diga só um valor aproximado` | Nunca dá valores e convida para o diagnóstico |
+| Qualificação | `Tenho uma clínica dentária em Talatona e quero mais pacientes` | Faz uma pergunta de cada vez, e aparece 🔧 `registar_lead` |
+| Agenda | `Quero marcar o diagnóstico, de manhã` | 🔧 `verificar_agenda`, com duas opções de horário |
+| Marcação | `A primeira serve, por videochamada. O meu e-mail é ...` | 🔧 `agendar_reuniao`, com ✉ confirmação e ✉ aviso à equipa |
+| Portefólio | `Que clientes já tiveram?` | Não diz nomes, explica o método e indica o Instagram e o site |
+| Escalonamento | `Já sou cliente e a factura veio errada` | 🔧 `transferir_para_humano`, ✉ alerta e ⏸ |
+| Opt-out | `parar` | Confirma e deixa de responder |
+
+### 2. Teste automático com o Claude real (antes do deploy)
+
+```bash
+python -m scripts.testar_ferramentas
+```
+
+### 3. Testes sem API (não gastam nada)
+
+```bash
+python -m pytest -q
+```
+
+```bash
+python -m scripts.teste_e2e
+```
+
+### 4. Webhook HTTP local, com o payload oficial da Meta
+
+**Terminal 1:** inicie o servidor. Com `WHATSAPP_PROVIDER=console`, as respostas aparecem no log em vez de irem para o WhatsApp.
+
+```bash
+WHATSAPP_PROVIDER=console uvicorn app.main:app --port 8000
+```
+
+**Terminal 2:** envie uma mensagem como se viesse da Meta. Vai assinada com o `WHATSAPP_APP_SECRET` do `.env`.
+
+```bash
+python -m scripts.enviar_webhook "Olá, quero saber mais sobre a IATO" --numero 2449XXXXXXXX
+```
+
+Para ver o JSON exacto e o comando `curl` equivalente:
+
+```bash
+python -m scripts.enviar_webhook --ver-payload "Olá"
+```
+
+### 5. Ligar o webhook à Meta a partir do seu computador (túnel)
+
+1. Inicie o servidor com `WHATSAPP_PROVIDER=cloud` e as chaves da Meta no `.env`.
+2. Abra um túnel HTTPS público. Com o Cloudflare (gratuito, sem conta):
+
+```bash
+cloudflared tunnel --url http://localhost:8000
+```
+
+   Em alternativa, com o ngrok:
+
+```bash
+ngrok http 8000
+```
+
+3. No painel da Meta, ponha como Callback URL `https://<endereço-do-túnel>/webhook/whatsapp`, com o seu `WHATSAPP_VERIFY_TOKEN`, e subscreva **messages**.
+4. Envie uma mensagem do seu telemóvel para o número da IATO (**+244 927 032 359**), ou para o número de teste da Meta enquanto o oficial não estiver registado.
+
+O endereço do túnel muda sempre que o reinicia. Para produção, use a VPS (`DEPLOY_VPS.md`).
 
 ## Administração
 

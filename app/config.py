@@ -54,6 +54,8 @@ class Settings:
     wa_verify_token: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     wa_app_secret: str = os.getenv("WHATSAPP_APP_SECRET", "")
     wa_api_version: str = os.getenv("WHATSAPP_API_VERSION", "v21.0")
+    # Número oficial de WhatsApp da IATO (formato internacional, só dígitos)
+    wa_business_number: str = os.getenv("WHATSAPP_BUSINESS_NUMBER", "244927032359")
     wa_template_lang: str = os.getenv("WHATSAPP_TEMPLATE_LANG", "pt_PT")
     debounce_seconds: float = float(os.getenv("DEBOUNCE_SECONDS", "8") or 8)
 
@@ -118,6 +120,14 @@ class Settings:
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+    @property
+    def wa_business_number_fmt(self) -> str:
+        """244927032359 → +244 927 032 359"""
+        n = self.wa_business_number
+        if n.startswith("244") and len(n) == 12:
+            return f"+244 {n[3:6]} {n[6:9]} {n[9:]}"
+        return f"+{n}"
 
     @property
     def busy_calendars(self) -> list[str]:

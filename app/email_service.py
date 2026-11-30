@@ -21,7 +21,11 @@ log = logging.getLogger("iato.email")
 sent_console: list[dict] = []  # usado nos testes
 
 
-ASSINATURA = "\n\n—\nIATO · Ecossistema de crescimento digital\nConteúdo · Tráfego Pago · Branding · Audiovisual\nInstagram @iato.ao · https://iato-961v98-preview.freebuff.site/"
+ASSINATURA = (
+    "\n\n—\nIATO · Ecossistema de crescimento digital\nConteúdo · Tráfego Pago · Branding · Audiovisual\n"
+    f"WhatsApp {settings.wa_business_number_fmt} (https://wa.me/{settings.wa_business_number})\n"
+    "Instagram @iato.ao · https://iato-961v98-preview.freebuff.site/"
+)
 
 
 def _html(texto: str) -> str:
