@@ -127,27 +127,16 @@ def apagar_conversa() -> None:
 
 
 async def loop() -> None:
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print("Falta ANTHROPIC_API_KEY no .env. Copie .env.example para .env e preencha a chave.")
-        return
-    # Confirma a chave e o modelo antes de começar (não gasta tokens)
-    import anthropic
-    try:
-        await agent.get_client().models.retrieve(settings.llm_model)
-    except anthropic.AuthenticationError:
-        print("A ANTHROPIC_API_KEY do .env foi recusada (inválida ou revogada). Gere outra em console.anthropic.com.")
-        return
-    except anthropic.NotFoundError:
-        print(f"O modelo '{settings.llm_model}' não está disponível para esta chave. Ajuste LLM_MODEL no .env.")
-        return
-    except anthropic.APIConnectionError:
-        print("Sem ligação à API da Anthropic. Verifique a internet.")
+    ok, msg = await agent.check_llm()  # chave, modelo e saldo (Claude ou Gemini)
+    if not ok:
+        print(f"✗ {msg}")
         return
     if args.novo:
         apagar_conversa()
     print(c(NEGRITO, "\nIATO · chat de teste do agente de WhatsApp"))
     print(c(CINZA, f"Você: +{TEL} ({args.nome}) · número IATO: {settings.wa_business_number_fmt}"))
-    print(c(CINZA, f"Modelo: {settings.llm_model} · agenda: {settings.calendar_provider} · "
+    modelo = settings.gemini_model if settings.llm_provider == "gemini" else settings.llm_model
+    print(c(CINZA, f"LLM: {settings.llm_provider} / {modelo} · agenda: {settings.calendar_provider} · "
                    f"e-mail: {settings.email_provider} · base de teste: data/chat_teste.db"))
     print(c(CINZA, "Escreva /ajuda para ver os comandos.\n"))
     while True:

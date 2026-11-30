@@ -11,7 +11,7 @@ TMP = tempfile.mkdtemp()
 os.environ.update({
     "WHATSAPP_PROVIDER": "cloud", "WHATSAPP_APP_SECRET": "segredo-app", "WHATSAPP_VERIFY_TOKEN": "verif",
     "ADMIN_TOKEN": "adm", "EMAIL_PROVIDER": "console", "CALENDAR_PROVIDER": "local", "SHEETS_ENABLED": "false",
-    "DATABASE_PATH": os.path.join(TMP, "e2e.db"), "DEBOUNCE_SECONDS": "0.3", "MEETING_MIN_NOTICE_HOURS": "0",
+    "DATABASE_PATH": os.path.join(TMP, "e2e.db"), "LLM_PROVIDER": "anthropic", "GEMINI_API_KEY": "", "DEBOUNCE_SECONDS": "0.3", "MEETING_MIN_NOTICE_HOURS": "0",
     "MEETING_BLOCKED_DATES": "", "REMINDERS_ENABLED": "false", "LLM_RETRY_DELAYS": "0.01,0.01,0.01",
     "TEAM_ALERT_EMAILS": "Equipa IATO <a@iato.test>,Equipa IATO <b@iato.test>",
     "EMAIL_REPLY_TO": "Equipa IATO <a@iato.test>",

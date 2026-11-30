@@ -62,6 +62,10 @@ class Settings:
     wa_template_lang: str = os.getenv("WHATSAPP_TEMPLATE_LANG", "pt_PT")
     debounce_seconds: float = float(os.getenv("DEBOUNCE_SECONDS", "8") or 8)
 
+    # anthropic (Claude) | gemini (Google)
+    llm_provider: str = os.getenv("LLM_PROVIDER", "anthropic").lower()
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "") or "gemini-3.5-flash"
     llm_model: str = os.getenv("LLM_MODEL", "claude-opus-5-5")
     llm_effort: str = os.getenv("LLM_EFFORT", "low")
     llm_max_tokens: int = _int("LLM_MAX_TOKENS", 4000)

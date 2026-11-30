@@ -107,6 +107,16 @@ cp .env.example .env
 3. Em **Settings → API Keys**, clique em **Create Key** e copie a chave (começa por `sk-ant-`).
 4. No `.env`, escreva `ANTHROPIC_API_KEY=sk-ant-...`.
 
+### 2b. Alternativa: Google Gemini
+
+O agente também funciona com a Gemini, com as mesmas ferramentas, protecções e novas tentativas.
+
+1. Crie a chave em **https://aistudio.google.com/apikey**.
+2. Confirme que o projecto tem **faturação ou saldo activo** em https://ai.studio/projects. Sem isso, a API responde `402` e o agente passa a conversa para a equipa.
+3. No `.env`, ponha `LLM_PROVIDER=gemini`, `GEMINI_API_KEY=...` e, se quiser, `GEMINI_MODEL=gemini-3.5-flash`.
+
+O histórico de cada conversa fica guardado separadamente por fornecedor, por isso trocar de Claude para Gemini não mistura formatos.
+
 ### 3. WhatsApp Cloud API (Meta)
 
 1. Vá a **https://developers.facebook.com**, entre em **My Apps → Create App** e escolha o tipo **Business**.

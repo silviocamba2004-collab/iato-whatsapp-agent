@@ -25,10 +25,10 @@ os.environ.update({
     "MEETING_BLOCKED_DATES": "", "MEETING_MIN_NOTICE_HOURS": "1", "LOG_LEVEL": "WARNING",
 })
 
-import anthropic  # noqa: E402
 
 from app import agent  # noqa: E402
 from app import tools as tools_mod  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.db import get_db  # noqa: E402
 
 chamadas: list[tuple[str, str, dict, str]] = []  # (telefone, ferramenta, args, resultado)
@@ -62,25 +62,34 @@ def ferramentas(tel: str) -> list[str]:
 def texto_bruto_do_modelo(tel: str) -> str:
     """Texto que o modelo escreveu (antes da rede de segurança de preços)."""
     partes = []
-    for m in get_db().load_history(tel, 1):
-        if m["role"] == "assistant":
-            partes += [b.get("text", "") for b in m["content"] if b.get("type") == "text"]
+    prov = settings.llm_provider
+    for m in get_db().load_history(tel, 1, prov):
+        if m["role"] in ("assistant", "model"):
+            blocos = m.get("content") or m.get("parts") or []
+            partes += [b.get("text", "") for b in blocos if b.get("text") and not b.get("thought")]
     return "\n".join(partes)
 
 
 async def main() -> int:
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print("Falta ANTHROPIC_API_KEY no .env")
-        return 2
     resultados: list[tuple[str, bool, str]] = []
+    ok, msg = await agent.check_llm()
+    print(f"\nLLM: {msg}")
+    if not ok:
+        resultados.append(("LLM acessível (chave, modelo, saldo)", False, msg))
+        return _resumo(resultados)
 
     # 0. Schemas aceites pela API
     print("\n[0] Validação dos schemas das ferramentas na API")
     try:
-        await agent._call_claude([{"role": "user", "content": "Olá"}])
+        if settings.llm_provider == "gemini":
+            from app import llm_gemini
+            await llm_gemini.generate(agent.SYSTEM_PROMPT, [{"role": "user", "parts": [{"text": "Olá"}]}],
+                                      agent.TOOLS)
+        else:
+            await agent._call_claude([{"role": "user", "content": "Olá"}])
         resultados.append(("Schemas aceites pela API", True, ""))
-    except anthropic.BadRequestError as e:
-        resultados.append(("Schemas aceites pela API", False, str(e)))
+    except Exception as e:
+        resultados.append(("Schemas aceites pela API", False, str(e)[:400]))
         print(f"  ERRO: {e}")
         return _resumo(resultados)
 

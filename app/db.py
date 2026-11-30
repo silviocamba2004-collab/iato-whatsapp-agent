@@ -92,6 +92,10 @@ class DB:
             for f in LEAD_FIELDS:
                 if f not in cols:
                     self.conn.execute(f"ALTER TABLE leads ADD COLUMN {f} TEXT")
+            # Cada fornecedor de LLM tem o seu formato de histórico (Claude ≠ Gemini)
+            mcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)")}
+            if "provider" not in mcols:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN provider TEXT NOT NULL DEFAULT 'anthropic'")
             self.conn.commit()
 
     # ------------------------------------------------------------ conversa
@@ -149,20 +153,24 @@ class DB:
                 return row["nota_pendente"]
         return None
 
-    def load_history(self, telefone: str, session_id: int) -> list[dict[str, Any]]:
+    def load_history(self, telefone: str, session_id: int, provider: str = "anthropic") -> list[dict[str, Any]]:
         with self.lock:
             rows = self.conn.execute(
-                "SELECT role, content FROM messages WHERE telefone=? AND session_id=? ORDER BY id",
-                (telefone, session_id),
+                "SELECT role, content FROM messages WHERE telefone=? AND session_id=? AND provider=? ORDER BY id",
+                (telefone, session_id, provider),
             ).fetchall()
-        return [{"role": r["role"], "content": json.loads(r["content"])} for r in rows]
+        key = "parts" if provider == "gemini" else "content"
+        return [{"role": r["role"], key: json.loads(r["content"])} for r in rows]
 
-    def append_messages(self, telefone: str, session_id: int, msgs: list[dict[str, Any]]) -> None:
+    def append_messages(self, telefone: str, session_id: int, msgs: list[dict[str, Any]],
+                        provider: str = "anthropic") -> None:
         with self.lock:
             for m in msgs:
+                corpo = m["parts"] if provider == "gemini" else m["content"]
                 self.conn.execute(
-                    "INSERT INTO messages(telefone, session_id, role, content, created_at) VALUES(?,?,?,?,?)",
-                    (telefone, session_id, m["role"], json.dumps(m["content"], ensure_ascii=False), _iso()),
+                    "INSERT INTO messages(telefone, session_id, role, content, created_at, provider) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (telefone, session_id, m["role"], json.dumps(corpo, ensure_ascii=False), _iso(), provider),
                 )
             self.conn.commit()
 

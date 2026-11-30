@@ -13,6 +13,8 @@ os.environ.update({
     "DATABASE_PATH": ":memory:", "DEBOUNCE_SECONDS": "0.05", "MEETING_BLOCKED_DATES": "",
     "MEETING_MIN_NOTICE_HOURS": "0", "EMAIL_PROVIDER": "console", "TEAM_ALERT_EMAILS": "equipa@iato.test",
     "LLM_RETRY_DELAYS": "0.01,0.01,0.01", "REMINDERS_ENABLED": "false",
+    # Isolados do .env local: nunca chamam APIs reais
+    "LLM_PROVIDER": "anthropic", "GEMINI_API_KEY": "", "WHATSAPP_APP_SECRET": "", "OPENWA_BRIDGE_TOKEN": "",
 })
 
 import pytest  # noqa: E402
@@ -335,3 +337,64 @@ async def test_webhook_openwa_exige_provider_e_token(fresh, monkeypatch):
     await asyncio.sleep(0.1)
     await main.debouncer.drain()
     assert calls == [1] and fresh.sent[-1] == ("244911000222", "Olá.")
+
+
+# ---------------------------------------------------------------- Gemini (API simulada)
+async def test_gemini_fluxo_com_ferramentas(fresh, monkeypatch):
+    from app import llm_gemini
+    from app.db import get_db
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    pedidos = []
+
+    async def fake_generate(system, contents, tools, allow_tools=True):
+        pedidos.append([dict(c) for c in contents])
+        ultimo = contents[-1]["parts"][0]
+        if "functionResponse" in ultimo:
+            res = ultimo["functionResponse"]["response"]
+            return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+                {"text": f"Tenho {res['horarios'][0]['descricao']}. Serve?"}]}}]}
+        return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+            {"functionCall": {"name": "verificar_agenda", "id": "c1",
+                              "args": {"data_inicio": None, "data_fim": None, "periodo": "qualquer"}},
+             "thoughtSignature": "SIG123"}]}}]}
+
+    monkeypatch.setattr(llm_gemini, "generate", fake_generate)
+    out = await agent.respond("244911999000", ["Quero marcar"])
+    assert out and out[0].startswith("Tenho ") and out[0].endswith("Serve?")
+    # A segunda chamada leva a functionCall com a assinatura e a functionResponse com o mesmo id
+    segundo = pedidos[1]
+    assert segundo[-2]["parts"][0]["thoughtSignature"] == "SIG123"
+    assert segundo[-1]["parts"][0]["functionResponse"]["id"] == "c1"
+    hist = get_db().load_history("244911999000", 1, "gemini")
+    assert [m["role"] for m in hist] == ["user", "model", "user", "model"]
+    assert get_db().load_history("244911999000", 1, "anthropic") == []  # formatos separados
+
+
+async def test_gemini_402_transfere_para_equipa(fresh, monkeypatch):
+    from app import llm_gemini
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+
+    async def sem_saldo(*a, **k):
+        raise llm_gemini.GeminiError(402, "Your prepayment credits are depleted.")
+
+    monkeypatch.setattr(llm_gemini, "generate", sem_saldo)
+    out = await agent.respond("244911999111", ["Olá"])
+    assert out == [agent.FALLBACK_TECNICO]
+    assert "agente_bloqueado" in email_service.sent_console[-1]["assunto"]
+
+
+async def test_gemini_bloqueio_de_seguranca(fresh, monkeypatch):
+    from app import llm_gemini
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+
+    async def bloqueia(*a, **k):
+        return {"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]}
+
+    monkeypatch.setattr(llm_gemini, "generate", bloqueia)
+    assert await agent.respond("244911999222", ["..."]) == [agent.FALLBACK_TECNICO]
+
+
+def test_gemini_retry_so_em_erros_temporarios():
+    from app.llm_gemini import GeminiError
+    assert GeminiError(503, "x").retryable and GeminiError(429, "x").retryable
+    assert not GeminiError(402, "x").retryable and not GeminiError(400, "x").retryable

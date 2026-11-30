@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from datetime import datetime
 from typing import Any
@@ -13,6 +14,7 @@ import anthropic
 from .config import BASE_DIR, settings
 from .db import get_db, now_utc
 from .calendar_service import DIAS, MESES, label
+from . import llm_gemini
 from .tools import TOOLS, ToolContext, run_tool
 
 log = logging.getLogger("iato.agent")
@@ -154,7 +156,8 @@ async def respond(telefone: str, textos: list[str], nome_wa: str | None = None) 
     if conv["modo"] == "humano":
         return []
     session_id = conv["session_id"]
-    history = db.load_history(telefone, session_id)
+    provider = settings.llm_provider
+    history = db.load_history(telefone, session_id, provider)
 
     blocks: list[dict[str, Any]] = []
     if not history:
@@ -167,10 +170,26 @@ async def respond(telefone: str, textos: list[str], nome_wa: str | None = None) 
     blocks.append({"type": "text", "text": f"[Agora: {_agora()}]"})
     blocks.append({"type": "text", "text": "\n".join(textos)})
 
+    ctx = ToolContext(telefone=telefone, nome_whatsapp=nome_wa)
+    if provider == "gemini":
+        try:
+            novos, text, bloqueado = await llm_gemini.run_turn(
+                history, blocks, SYSTEM_PROMPT, TOOLS, run_tool, ctx, MAX_TOOL_ROUNDS)
+        except Exception:
+            log.exception("Erro na API Gemini para %s", telefone)
+            return await _falha_tecnica(ctx, textos)
+        if bloqueado:
+            novos.append({"role": "model", "parts": [{"text": FALLBACK_TECNICO}]})
+            text = FALLBACK_TECNICO
+            await run_tool(ctx, "transferir_para_humano", {
+                "motivo": "agente_bloqueado", "urgencia": "normal",
+                "resumo": "O modelo bloqueou a resposta. Ver transcrição da conversa."})
+        db.append_messages(telefone, session_id, novos, provider)
+        return _saida(telefone, text)
+
     user_msg = {"role": "user", "content": blocks}
     messages = [*history, user_msg]
     new_msgs: list[dict[str, Any]] = [user_msg]
-    ctx = ToolContext(telefone=telefone, nome_whatsapp=nome_wa)
 
     final_content: list[dict[str, Any]] = []
     try:
@@ -207,17 +226,43 @@ async def respond(telefone: str, textos: list[str], nome_wa: str | None = None) 
             new_msgs.append(tool_msg)
     except anthropic.APIError:
         log.exception("Erro na API do Claude para %s", telefone)
-        # Não gravamos o turno incompleto: o histórico fica consistente para a próxima tentativa
-        await run_tool(ctx, "transferir_para_humano", {
-            "motivo": "agente_bloqueado", "urgencia": "alta",
-            "resumo": "Falha técnica na API do modelo. O lead ficou sem resposta: " + " / ".join(textos)[:500]})
-        return [FALLBACK_TECNICO]
+        return await _falha_tecnica(ctx, textos)
 
     db.append_messages(telefone, session_id, new_msgs)
-    text = _final_text(final_content)
+    return _saida(telefone, _final_text(final_content))
+
+
+async def _falha_tecnica(ctx: ToolContext, textos: list[str]) -> list[str]:
+    # Não gravamos o turno incompleto: o histórico fica consistente para a próxima tentativa
+    await run_tool(ctx, "transferir_para_humano", {
+        "motivo": "agente_bloqueado", "urgencia": "alta",
+        "resumo": "Falha técnica na API do modelo. O lead ficou sem resposta: " + " / ".join(textos)[:500]})
+    return [FALLBACK_TECNICO]
+
+
+def _saida(telefone: str, text: str) -> list[str]:
     if not text:
         return []
     if contains_price(text):
         log.error("BLOQUEADO: resposta com valores para %s: %r", telefone, text)
         text = RESPOSTA_PRECO_SEGURA
     return to_whatsapp(text)
+
+
+async def check_llm() -> tuple[bool, str]:
+    """Confirma que o LLM configurado responde (chave, modelo, saldo)."""
+    if settings.llm_provider == "gemini":
+        if not settings.gemini_api_key:
+            return False, "Falta GEMINI_API_KEY no .env"
+        return await llm_gemini.check_ready()
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        return False, "Falta ANTHROPIC_API_KEY no .env"
+    try:
+        await get_client().models.retrieve(settings.llm_model)
+        return True, f"Claude pronto ({settings.llm_model})"
+    except anthropic.AuthenticationError:
+        return False, "ANTHROPIC_API_KEY recusada (inválida ou revogada)"
+    except anthropic.NotFoundError:
+        return False, f"Modelo '{settings.llm_model}' indisponível para esta chave"
+    except anthropic.APIConnectionError:
+        return False, "Sem ligação à API da Anthropic"
